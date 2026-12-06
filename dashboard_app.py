@@ -162,11 +162,13 @@ SECTION_COLORS = {
 class DesktopDashboardApp:
     def __init__(self, root: tk.Tk):
         self.root = root
+        self._closing = False
         self.root.title("AI Desk Dashboard")
         self.root.configure(bg=C_BG)
 
         # 1. Load Persistent Configuration & Initialize UI Scale
         self.config = DashboardConfig.load()
+        self.config.start_with_windows = False
         ui_scale.update_setting(self.config.ui_scale)
 
         self.focus_section: Optional[str] = getattr(self.config, "focus_section", None)
@@ -203,8 +205,7 @@ class DesktopDashboardApp:
             except Exception:
                 pass
 
-        if self.config.launch_minimized or "--minimized" in sys.argv:
-            self.root.iconify()
+        # Manual launches always expose the dashboard; no hidden startup mode.
 
         # 2. Initialize Shared State & Background Workers
         self.state = DashboardState(config=self.config)
@@ -268,8 +269,7 @@ class DesktopDashboardApp:
 
         self.state.add_listener(self._on_state_event)
         self.engine.start()
-        self.minitoo.start()
-        self.ditoo.start()
+        self._sync_hardware_workers()
 
         if not self.config.first_run_completed:
             self.root.after(150, self._show_first_run)
@@ -525,6 +525,8 @@ class DesktopDashboardApp:
             active_border=C_GREEN if self.autostart_enabled else "#253047",
         )
         self.btn_auto.pack(side="right", padx=ui_scale.s(6), ipady=ui_scale.s(3), ipadx=ui_scale.s(8))
+        if WindowsAutostart.MANUAL_LAUNCH_ONLY:
+            self.btn_auto.configure(state="disabled")
 
         self.btn_creator = self._create_retro_button(
             self.nav_normal_frame,
@@ -735,6 +737,8 @@ class DesktopDashboardApp:
                     self.btn_focus_exit.pack_forget()
 
         auto_text = "⚡ AUTO: ON" if self.autostart_enabled else "⚡ AUTO: OFF"
+        if WindowsAutostart.MANUAL_LAUNCH_ONLY:
+            auto_text = "MANUAL ONLY"
         auto_fg = C_GREEN if self.autostart_enabled else C_TEXT_MUTED
         auto_bg = "#0E2419" if self.autostart_enabled else "#151B27"
         auto_border = "#1E4733" if self.autostart_enabled else "#253047"
@@ -758,9 +762,9 @@ class DesktopDashboardApp:
                 pill_color, pill_bg, pill_border = C_GREEN, "#0D261B", "#1B4D36"
             elif "CONNECTING" in st or "RECONNECT" in st:
                 pill_color, pill_bg, pill_border = C_ACTIVE_CYAN, "#09222E", "#13495F"
-            elif "PAIR" in st:
+            elif "PAIR" in st or "BUSY" in st:
                 pill_color, pill_bg, pill_border = C_AMBER, "#2B1B10", "#5C3214"
-            elif "NOT FOUND" in st or "OFFLINE" in st:
+            elif "NOT FOUND" in st or "OFFLINE" in st or "BLUETOOTH OFF" in st:
                 pill_color, pill_bg, pill_border = C_RED, "#2A1111", "#4D1B1B"
             else:
                 pill_color, pill_bg, pill_border = C_TEXT_MUTED, "#181D26", "#2A3445"
@@ -780,9 +784,9 @@ class DesktopDashboardApp:
                 pill_color, pill_bg, pill_border = C_GREEN, "#0D261B", "#1B4D36"
             elif "CONNECTING" in st or "RECONNECT" in st:
                 pill_color, pill_bg, pill_border = C_ACTIVE_CYAN, "#09222E", "#13495F"
-            elif "PAIR" in st:
+            elif "PAIR" in st or "BUSY" in st:
                 pill_color, pill_bg, pill_border = C_AMBER, "#2B1B10", "#5C3214"
-            elif "NOT FOUND" in st or "OFFLINE" in st:
+            elif "NOT FOUND" in st or "OFFLINE" in st or "BLUETOOTH OFF" in st:
                 pill_color, pill_bg, pill_border = C_RED, "#2A1111", "#4D1B1B"
             else:
                 pill_color, pill_bg, pill_border = C_TEXT_MUTED, "#181D26", "#2A3445"
@@ -862,6 +866,8 @@ class DesktopDashboardApp:
         self._render_gui()
 
     def _toggle_autostart(self):
+        if WindowsAutostart.MANUAL_LAUNCH_ONLY:
+            return
         new_val = not self.autostart_enabled
         if WindowsAutostart.set_enabled(new_val):
             self.autostart_enabled = new_val
@@ -1060,6 +1066,11 @@ class DesktopDashboardApp:
         self._render_gui()
 
     def _on_close(self):
+        if self._closing:
+            return
+        self._closing = True
+        from lifecycle import record_event
+        record_event("closing")
         try:
             is_zoomed = (self.root.state() == "zoomed")
             self.config.window_maximized = is_zoomed
@@ -1082,16 +1093,43 @@ class DesktopDashboardApp:
                 self.root.after_cancel(self._after_id)
             except Exception:
                 pass
+        self.engine._running = False
+        from subproc import cancel_pending
+        cancel_pending()
         self.engine.stop()
         self.minitoo.stop()
         self.ditoo.stop()
+        if self._resize_job:
+            try:
+                self.root.after_cancel(self._resize_job)
+            except tk.TclError:
+                pass
+        record_event("workers_stopped", workers={
+            name: bool(worker._thread and worker._thread.is_alive())
+            for name, worker in (("collectors", self.engine),
+                                 ("minitoo", self.minitoo), ("ditoo", self.ditoo))})
         self.root.destroy()
         sys.exit(0)
+
+    def _sync_hardware_workers(self):
+        for name, worker in (("minitoo", self.minitoo), ("ditoo", self.ditoo)):
+            needed = self.config.ditoo_data_enabled() if name == "ditoo" else self.config.hardware_enabled(name)
+            if needed:
+                worker.start()
+            elif worker._running:
+                worker.stop()
+                if name == "minitoo":
+                    self.state.set_minitoo_status(False, "MINITOO ○ NOT SELECTED", "OFFLINE")
+                else:
+                    self.state.set_ditoo_status(False, "DITOO ○ NOT SELECTED", "OFFLINE")
 
     # ==========================================================================
     # RENDERING METHODS
     # ==========================================================================
     def _render_gui(self):
+        if self._closing or not self.canvas.winfo_exists():
+            return
+        self._sync_hardware_workers()
         cur_w = self.canvas.winfo_width()
         min_w = ui_scale.min_window_w
         if cur_w < min_w:
@@ -1183,9 +1221,7 @@ class DesktopDashboardApp:
             elif preset == PRESET_STOCKS:
                 page_data = self.state.get_page("stocks_market_cap")
                 quotes = page_data.stocks_data if page_data else []
-                if not quotes:
-                    from market_provider import get_stocks
-                    quotes = get_stocks(mode="market_cap")
+
                 card_h = ui_scale.s(145)
                 for q in quotes[:5]:
                     c_key = f"stock_{q.symbol}"
@@ -1197,9 +1233,7 @@ class DesktopDashboardApp:
             elif preset == PRESET_SIGNALS:
                 page_data = self.state.get_page("signals")
                 signals = page_data.signals_data if page_data else []
-                if not signals:
-                    from signals_provider import get_prediction_signals
-                    signals = get_prediction_signals()
+
                 card_h = ui_scale.s(185)
                 for sig in signals[:3]:
                     c_key = f"signal_{sig.event_id}"
@@ -1614,9 +1648,7 @@ class DesktopDashboardApp:
         page_id = "stocks_volatile" if mode == "volatile" else "stocks_market_cap"
         page_data = self.state.get_page(page_id)
         quotes = page_data.stocks_data if page_data else []
-        if not quotes:
-            from market_provider import get_stocks
-            quotes = get_stocks(mode=mode)
+
 
         if avail_w >= 1350:
             num_cols = 5
@@ -1655,9 +1687,7 @@ class DesktopDashboardApp:
 
         page_data = self.state.get_page("signals")
         signals = page_data.signals_data if page_data else []
-        if not signals:
-            from signals_provider import get_prediction_signals
-            signals = get_prediction_signals()
+
 
         num_cols = 2 if avail_w >= 900 else 1
         card_w = (avail_w - (num_cols - 1) * gap) // num_cols
@@ -2454,9 +2484,7 @@ class DesktopDashboardApp:
         page_id = "stocks_volatile" if mode == "volatile" else "stocks_market_cap"
         page_data = self.state.get_page(page_id)
         quotes = page_data.stocks_data if page_data else []
-        if not quotes:
-            from market_provider import get_stocks
-            quotes = get_stocks(mode=mode)
+
 
         # Responsive column calculation (5 cols at 1080p, reflow to 4/3/2/1)
         if avail_w >= 1350:
@@ -2591,9 +2619,7 @@ class DesktopDashboardApp:
         # Get Signals
         page_data = self.state.get_page("signals")
         signals = page_data.signals_data if page_data else []
-        if not signals:
-            from signals_provider import get_prediction_signals
-            signals = get_prediction_signals()
+
 
         # Responsive columns (3 columns on wide 1080p, 2 on medium, 1 on small)
         if avail_w >= 1350:
@@ -2770,10 +2796,20 @@ class DesktopDashboardApp:
 
 
 def main():
+    # Retired login commands cannot silently start a background dashboard.
+    if "--minimized" in sys.argv:
+        return
+    from lifecycle import initialize
+    if not initialize():
+        return
     setup_logging()
     root = tk.Tk()
     app = DesktopDashboardApp(root)
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        if not app._closing:
+            app._on_close()
 
 
 if __name__ == "__main__":

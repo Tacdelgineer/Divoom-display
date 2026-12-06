@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 import tkinter as tk
 from tkinter import font as tkfont
 from typing import Callable, Optional, Dict, List, Any
@@ -534,8 +535,10 @@ class DevicePanelDialog(tk.Toplevel):
     """
     Compact Device Status and Management panel.
     Opened by clicking the Device Status Pill in the navigation header.
-    Shows Device, Transport, Status (CONNECTED, CONNECTING, RECONNECTING, PAIRING REQUIRED, NOT FOUND, OFFLINE),
-    Last Seen, RSSI, and actions: Reconnect, Forget Device, Diagnostics, Bluetooth Settings.
+    Shows Device, Transport, Status (CONNECTED, CONNECTING, RECONNECTING,
+    PAIRING REQUIRED, BLUETOOTH OFF, PORT BUSY, NOT FOUND, OFFLINE),
+    Last Seen, RSSI, prominent Fix Connection recovery workflow, and actions:
+    Reconnect, Forget Device, Diagnostics, Bluetooth Settings.
     """
 
     def __init__(
@@ -553,24 +556,37 @@ class DevicePanelDialog(tk.Toplevel):
         self.minitoo = minitoo_controller
         self.ditoo = ditoo_controller
         self.on_update = on_update
+        self._alive = True
+        self._fixing = False
+        self._row_labels: Dict[str, tk.Label] = {}
 
         self.title("Device Status & Hardware")
-        self.geometry("440x440")
-        self.resizable(False, False)
+        self.resizable(False, True)
         self.configure(bg=C_BG)
         self.transient(parent)
         self.grab_set()
-
-        self.update_idletasks()
-        px = parent.winfo_x() + (parent.winfo_width() - 440) // 2
-        py = parent.winfo_y() + (parent.winfo_height() - 440) // 2
-        self.geometry(f"+{max(40, px)}+{max(30, py)}")
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self._build_ui()
+        self._refresh_status_rows()
+        self._fit_window(parent)
+        self._schedule_refresh()
+
+    def _fit_window(self, parent: tk.Tk):
+        self.update_idletasks()
+        w = max(470, self.winfo_reqwidth())
+        h = max(480, min(self.winfo_reqheight() + 8, max(540, parent.winfo_screenheight() - 80)))
+        px = parent.winfo_x() + (parent.winfo_width() - w) // 2
+        py = parent.winfo_y() + (parent.winfo_height() - h) // 2
+        self.geometry(f"{w}x{h}+{max(40, px)}+{max(30, py)}")
+
+    def _on_close(self):
+        self._alive = False
+        self.destroy()
 
     def _build_ui(self):
         h_frame = tk.Frame(self, bg=C_BG)
-        h_frame.pack(fill="x", padx=20, pady=(18, 10))
+        h_frame.pack(fill="x", padx=20, pady=(16, 8))
 
         tk.Label(
             h_frame,
@@ -582,7 +598,7 @@ class DevicePanelDialog(tk.Toplevel):
 
         tk.Label(
             h_frame,
-            text="Real-Time Link & Telemetry Management",
+            text="Real-Time Link, Diagnostics & One-Click Recovery",
             font=("Consolas", 8),
             fg=C_TEXT_DIM,
             bg=C_BG,
@@ -590,63 +606,12 @@ class DevicePanelDialog(tk.Toplevel):
 
         # Status Table Panel
         tbl = tk.Frame(self, bg=C_PANEL_BG, highlightbackground=C_BORDER, highlightthickness=1)
-        tbl.pack(fill="both", expand=True, padx=20, pady=8)
+        tbl.pack(fill="x", padx=20, pady=6)
 
-        target = getattr(self.config, "target_device", "auto")
-        if target == "minitoo":
-            dev_name = "Divoom MiniToo (160x128 LCD)"
-            transport_str = f"Bluetooth Classic SPP ({self.config.minitoo_port})"
-            status_code = getattr(self.state, "minitoo_state", "OFFLINE")
-            last_seen_t = getattr(self.state, "minitoo_last_seen", 0.0)
-            signal_str = getattr(self.state, "minitoo_rssi", "SPP Direct Link")
-        elif target == "ditoo":
-            dev_name = "Divoom Ditoo (16x16 Pixel Matrix)"
-            transport_str = f"Bluetooth Low Energy ({self.config.ditoo_mac})"
-            status_code = getattr(self.state, "ditoo_state", "OFFLINE")
-            last_seen_t = getattr(self.state, "ditoo_last_seen", 0.0)
-            signal_str = getattr(self.state, "ditoo_rssi", "BLE GATT (~-64 dBm)")
-        elif target == "desktop":
-            dev_name = "Desktop Command Center"
-            transport_str = "Monitor Framebuffer (Direct)"
-            status_code = "OFFLINE"
-            last_seen_t = time.time()
-            signal_str = "Localhost"
-        else:
-            dev_name = "Dual Display (MiniToo + Ditoo)"
-            transport_str = "SPP Serial + BLE GATT"
-            status_code = "CONNECTED" if (self.state.minitoo_connected and self.state.ditoo_connected) else "RECONNECTING"
-            last_seen_t = max(getattr(self.state, "minitoo_last_seen", 0.0), getattr(self.state, "ditoo_last_seen", 0.0))
-            signal_str = "Dual Multi-Link"
-
-        # Format Last Seen
-        if last_seen_t > 0:
-            diff = max(0, int(time.time() - last_seen_t))
-            last_seen_str = "Just now" if diff < 5 else f"{diff}s ago"
-        else:
-            last_seen_str = "Never (Offline)"
-
-        # Color mapping for connection state
-        status_colors = {
-            "CONNECTED": C_GREEN,
-            "CONNECTING": C_AMBER,
-            "RECONNECTING": C_AMBER,
-            "PAIRING REQUIRED": C_CORAL,
-            "NOT FOUND": C_RED,
-            "OFFLINE": C_TEXT_DIM,
-        }
-        status_c = status_colors.get(status_code, C_TEXT_MUTED)
-
-        rows = [
-            ("Device", dev_name, C_TEXT_WHITE),
-            ("Transport", transport_str, C_CYAN),
-            ("Status", status_code, status_c),
-            ("Last Seen", last_seen_str, C_TEXT_MUTED),
-            ("Signal / RSSI", signal_str, C_GREEN if status_code == "CONNECTED" else C_TEXT_DIM),
-        ]
-
-        for idx, (label, val, color) in enumerate(rows):
+        row_defs = ["Device", "Transport", "Status", "Last Seen", "Signal / RSSI"]
+        for idx, label in enumerate(row_defs):
             rf = tk.Frame(tbl, bg=C_PANEL_BG)
-            rf.pack(fill="x", padx=16, pady=8)
+            rf.pack(fill="x", padx=16, pady=7)
 
             tk.Label(
                 rf,
@@ -658,21 +623,77 @@ class DevicePanelDialog(tk.Toplevel):
                 anchor="w",
             ).pack(side="left")
 
-            tk.Label(
+            val_lbl = tk.Label(
                 rf,
-                text=val,
+                text="...",
                 font=("Consolas", 9, "bold"),
-                fg=color,
+                fg=C_TEXT_WHITE,
                 bg=C_PANEL_BG,
                 anchor="e",
-            ).pack(side="right")
+            )
+            val_lbl.pack(side="right")
+            self._row_labels[label] = val_lbl
 
-            if idx < len(rows) - 1:
+            if idx < len(row_defs) - 1:
                 tk.Frame(tbl, bg=C_BORDER, height=1).pack(fill="x", padx=12)
+
+        # Inline Recovery Status / Guidance Banner
+        self.recovery_frame = tk.Frame(
+            self,
+            bg=C_PANEL_BG,
+            highlightbackground=C_BORDER,
+            highlightthickness=1,
+        )
+        self.recovery_frame.pack(fill="x", padx=20, pady=(4, 6))
+
+        self.lbl_recovery_title = tk.Label(
+            self.recovery_frame,
+            text="Click [ FIX CONNECTION ] to automatically check Bluetooth, rediscover MiniToo, and restore display.",
+            font=("Consolas", 8, "bold"),
+            fg=C_TEXT_MUTED,
+            bg=C_PANEL_BG,
+            justify="left",
+            anchor="w",
+            wraplength=415,
+        )
+        self.lbl_recovery_title.pack(fill="x", padx=12, pady=(8, 4))
+
+        self.lbl_recovery_detail = tk.Label(
+            self.recovery_frame,
+            text="",
+            font=("Consolas", 8),
+            fg=C_TEXT_WHITE,
+            bg=C_PANEL_BG,
+            justify="left",
+            anchor="w",
+            wraplength=415,
+        )
+        self.lbl_recovery_detail.pack(fill="x", padx=12, pady=(0, 8))
 
         # Action Buttons
         btn_box = tk.Frame(self, bg=C_BG)
-        btn_box.pack(fill="x", padx=20, pady=(10, 16))
+        btn_box.pack(fill="x", padx=20, pady=(4, 16))
+
+        target = getattr(self.config, "target_device", "auto")
+        if target in ("minitoo", "auto", "dual") and self.minitoo is not None:
+            self.btn_fix = tk.Button(
+                btn_box,
+                text="[ ⚡ FIX CONNECTION ]",
+                font=("Consolas", 10, "bold"),
+                bg="#0E2D20",
+                fg=C_GREEN,
+                activebackground="#174A34",
+                activeforeground=C_GREEN,
+                bd=1,
+                relief="solid",
+                cursor="hand2",
+                padx=12,
+                pady=8,
+                command=self._on_fix_connection,
+            )
+            self.btn_fix.pack(fill="x", pady=(0, 6))
+        else:
+            self.btn_fix = None
 
         row1 = tk.Frame(btn_box, bg=C_BG)
         row1.pack(fill="x", pady=2)
@@ -746,13 +767,160 @@ class DevicePanelDialog(tk.Toplevel):
             relief="solid",
             cursor="hand2",
             pady=5,
-            command=self.destroy,
+            command=self._on_close,
         ).pack(fill="x", pady=(4, 0))
+
+        # Populate initial guidance if controller already has a diagnosis
+        if self.minitoo is not None and not getattr(self.state, "minitoo_connected", False):
+            last_diag = getattr(self.minitoo, "last_diagnosis", None)
+            if last_diag and last_diag.get("summary"):
+                self.lbl_recovery_title.config(text=last_diag["summary"], fg=C_AMBER)
+                if last_diag.get("instructions"):
+                    self.lbl_recovery_detail.config(text=last_diag["instructions"], fg=C_TEXT_WHITE)
+
+    def _refresh_status_rows(self):
+        if not self._alive:
+            return
+        target = getattr(self.config, "target_device", "auto")
+        if target in ("minitoo", "auto"):
+            dev_name = "Divoom MiniToo (160x128 LCD)"
+            active_port = getattr(self.minitoo, "port", None) if self.minitoo else None
+            shown_port = active_port or self.config.minitoo_port or "AUTO"
+            transport_str = f"Bluetooth Classic SPP ({shown_port})"
+            status_code = getattr(self.state, "minitoo_state", "OFFLINE")
+            last_seen_t = getattr(self.state, "minitoo_last_seen", 0.0)
+            signal_str = getattr(self.state, "minitoo_rssi", "SPP Direct Link")
+        elif target == "ditoo":
+            dev_name = "Divoom Ditoo (16x16 Pixel Matrix)"
+            transport_str = f"Bluetooth Low Energy ({self.config.ditoo_mac})"
+            status_code = getattr(self.state, "ditoo_state", "OFFLINE")
+            last_seen_t = getattr(self.state, "ditoo_last_seen", 0.0)
+            signal_str = getattr(self.state, "ditoo_rssi", "BLE GATT (~-64 dBm)")
+        elif target == "desktop":
+            dev_name = "Desktop Command Center"
+            transport_str = "Monitor Framebuffer (Direct)"
+            status_code = "OFFLINE"
+            last_seen_t = time.time()
+            signal_str = "Localhost"
+        else:
+            dev_name = "Dual Display (MiniToo + Ditoo)"
+            transport_str = "SPP Serial + BLE GATT"
+            status_code = "CONNECTED" if (self.state.minitoo_connected and self.state.ditoo_connected) else "RECONNECTING"
+            last_seen_t = max(getattr(self.state, "minitoo_last_seen", 0.0), getattr(self.state, "ditoo_last_seen", 0.0))
+            signal_str = "Dual Multi-Link"
+
+        if last_seen_t > 0:
+            diff = max(0, int(time.time() - last_seen_t))
+            last_seen_str = "Just now" if diff < 5 else f"{diff}s ago"
+        else:
+            last_seen_str = "Never (Offline)"
+
+        status_colors = {
+            "CONNECTED": C_GREEN,
+            "CONNECTING": C_AMBER,
+            "RECONNECTING": C_AMBER,
+            "PAIRING REQUIRED": C_CORAL,
+            "BLUETOOTH OFF": C_RED,
+            "PORT BUSY": C_AMBER,
+            "NOT FOUND": C_RED,
+            "OFFLINE": C_TEXT_DIM,
+        }
+        status_c = status_colors.get(status_code, C_TEXT_MUTED)
+
+        updates = [
+            ("Device", dev_name, C_TEXT_WHITE),
+            ("Transport", transport_str, C_CYAN),
+            ("Status", status_code, status_c),
+            ("Last Seen", last_seen_str, C_TEXT_MUTED),
+            ("Signal / RSSI", signal_str, C_GREEN if status_code == "CONNECTED" else C_TEXT_DIM),
+        ]
+        for key, val, color in updates:
+            lbl = self._row_labels.get(key)
+            if lbl is not None:
+                lbl.config(text=val, fg=color)
+
+    def _schedule_refresh(self):
+        if self._alive:
+            try:
+                self._refresh_status_rows()
+                self.after(1000, self._schedule_refresh)
+            except tk.TclError:
+                self._alive = False
+
+    def _on_fix_connection(self):
+        if self._fixing or not self.minitoo or not hasattr(self.minitoo, "fix_connection"):
+            return
+        self._fixing = True
+        if self.btn_fix is not None:
+            self.btn_fix.config(state="disabled", text="[ ⟳ FIXING CONNECTION... ]", fg=C_AMBER, bg="#221A0F")
+        self.recovery_frame.config(highlightbackground=C_CYAN)
+        self.lbl_recovery_title.config(text="Starting automated recovery...", fg=C_CYAN)
+        self.lbl_recovery_detail.config(text="", fg=C_TEXT_WHITE)
+
+        def on_progress(msg: str):
+            if not self._alive:
+                return
+            try:
+                self.after(0, lambda m=msg: self._ui_progress(m))
+            except tk.TclError:
+                pass
+
+        def worker():
+            try:
+                result = self.minitoo.fix_connection(progress_cb=on_progress)
+            except Exception as e:
+                result = {
+                    "ok": False,
+                    "status": "ERROR",
+                    "summary": f"Recovery error: {e}",
+                    "instructions": "Try clicking [ FIX CONNECTION ] again or check Windows Bluetooth Settings.",
+                    "needs_bt_settings": False,
+                }
+            if self._alive:
+                try:
+                    self.after(0, lambda r=result: self._ui_fix_complete(r))
+                except tk.TclError:
+                    pass
+
+        threading.Thread(target=worker, daemon=True, name="MiniTooFixConnection").start()
+
+    def _ui_progress(self, msg: str):
+        if not self._alive:
+            return
+        self.lbl_recovery_title.config(text=msg, fg=C_CYAN)
+        self._refresh_status_rows()
+
+    def _ui_fix_complete(self, result: Dict[str, Any]):
+        if not self._alive:
+            return
+        self._fixing = False
+        if self.btn_fix is not None:
+            self.btn_fix.config(state="normal", text="[ ⚡ FIX CONNECTION ]", fg=C_GREEN, bg="#0E2D20")
+
+        if result.get("ok"):
+            self.recovery_frame.config(highlightbackground=C_GREEN)
+            self.lbl_recovery_title.config(text=f"● {result.get('summary', 'MiniToo connected!')}", fg=C_GREEN)
+            self.lbl_recovery_detail.config(text="Verified live SPP response and restored active dashboard page.", fg=C_TEXT_MUTED)
+        else:
+            self.recovery_frame.config(highlightbackground=C_CORAL)
+            self.lbl_recovery_title.config(text=f"○ {result.get('summary', 'Unable to connect.')}", fg=C_CORAL)
+            detail = result.get("instructions", "")
+            if result.get("needs_bt_settings"):
+                opened = open_windows_bluetooth_settings()
+                if opened:
+                    detail = (detail + "\n\n(Opened Windows Bluetooth Settings.)").strip()
+            self.lbl_recovery_detail.config(text=detail, fg=C_TEXT_WHITE)
+
+        self._refresh_status_rows()
+        if self.master is not None:
+            self._fit_window(self.master)
+        if self.on_update:
+            self.on_update()
 
     def _on_reconnect(self):
         if hasattr(self.minitoo, "trigger_reconnect"):
             self.minitoo.trigger_reconnect()
-        self.destroy()
+        self._on_close()
         if self.on_update:
             self.on_update()
 
@@ -760,16 +928,15 @@ class DevicePanelDialog(tk.Toplevel):
         self.config.target_device = "desktop"
         self.config.last_successful_device = None
         self.config.save()
-        self.destroy()
+        self._on_close()
         if self.on_update:
             self.on_update()
 
     def _on_diagnostics(self):
-        self.destroy()
+        self._on_close()
         report = ""
         if hasattr(self.minitoo, "format_diagnostics_report"):
             report = self.minitoo.format_diagnostics_report()
-        # Fallback or display report
         d_win = tk.Toplevel(self.master)
         d_win.title("Bluetooth & Transport Diagnostics")
         d_win.geometry("560x420")
@@ -1012,7 +1179,7 @@ class SettingsDialog(tk.Toplevel):
         }
 
         # General Tab Variables
-        self.var_autostart = tk.BooleanVar(value=self.config.start_with_windows)
+        self.var_autostart = tk.BooleanVar(value=False)
         self.var_minimized = tk.BooleanVar(value=self.config.launch_minimized)
         self.var_default_preset = tk.StringVar(value=self.config.default_preset or PRESET_ALL)
         self.var_refresh_mode = tk.StringVar(value=self.config.desktop_refresh_mode or "standard")
@@ -1206,8 +1373,9 @@ class SettingsDialog(tk.Toplevel):
 
         tk.Checkbutton(
             s_box,
-            text="START WITH WINDOWS (Registry Run Key)",
+            text="MANUAL LAUNCH ONLY (Windows startup disabled)",
             variable=self.var_autostart,
+            state="disabled",
             font=("Consolas", 8),
             fg=C_TEXT_WHITE,
             bg=C_PANEL_BG,
@@ -2093,7 +2261,7 @@ class SettingsDialog(tk.Toplevel):
         self.config.enabled_pages = [c for c in ALL_PAGE_IDS if self.config.enabled_cards.get(c, True)]
 
         # General
-        self.config.start_with_windows = self.var_autostart.get()
+        self.config.start_with_windows = False
         self.config.launch_minimized = self.var_minimized.get()
         self.config.default_preset = self.var_default_preset.get().strip() or PRESET_ALL
         self.config.desktop_refresh_mode = self.var_refresh_mode.get().strip() or "standard"

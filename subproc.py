@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 import subprocess
+import threading
 from typing import Any, List, Optional, Union, Dict
 
 # On Windows:
@@ -18,6 +19,19 @@ from typing import Any, List, Optional, Union, Dict
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 STARTF_USESHOWWINDOW = getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001)
 SW_HIDE = getattr(subprocess, "SW_HIDE", 0)
+_active = set()
+_active_lock = threading.Lock()
+
+
+def cancel_pending():
+    """Stop only command-line children started by this dashboard."""
+    with _active_lock:
+        pending = list(_active)
+    for process in pending:
+        try:
+            process.kill()
+        except OSError:
+            pass
 
 
 def get_hidden_subprocess_kwargs(**kwargs) -> Dict[str, Any]:
@@ -51,7 +65,28 @@ def run_hidden(cmd: Union[str, List[str]], **kwargs) -> subprocess.CompletedProc
     safe_kwargs = get_hidden_subprocess_kwargs(**kwargs)
     if "shell" not in safe_kwargs:
         safe_kwargs["shell"] = False
-    return subprocess.run(cmd, **safe_kwargs)
+    timeout = safe_kwargs.pop("timeout", None)
+    check = safe_kwargs.pop("check", False)
+    input_data = safe_kwargs.pop("input", None)
+    if safe_kwargs.pop("capture_output", False):
+        safe_kwargs["stdout"] = subprocess.PIPE
+        safe_kwargs["stderr"] = subprocess.PIPE
+    if input_data is not None:
+        safe_kwargs["stdin"] = subprocess.PIPE
+    process = Popen_hidden(cmd, **safe_kwargs)
+    try:
+        try:
+            stdout, stderr = process.communicate(input_data, timeout=timeout)
+        except BaseException:
+            process.kill()
+            process.communicate()
+            raise
+        if check and process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, cmd, stdout, stderr)
+        return subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
+    finally:
+        with _active_lock:
+            _active.discard(process)
 
 
 def check_output_hidden(cmd: Union[str, List[str]], **kwargs) -> Union[str, bytes]:
@@ -62,7 +97,9 @@ def check_output_hidden(cmd: Union[str, List[str]], **kwargs) -> Union[str, byte
     safe_kwargs = get_hidden_subprocess_kwargs(**kwargs)
     if "shell" not in safe_kwargs:
         safe_kwargs["shell"] = False
-    return subprocess.check_output(cmd, **safe_kwargs)
+    safe_kwargs["stdout"] = subprocess.PIPE
+    safe_kwargs["check"] = True
+    return run_hidden(cmd, **safe_kwargs).stdout
 
 
 def Popen_hidden(cmd: Union[str, List[str]], **kwargs) -> subprocess.Popen:
@@ -73,4 +110,7 @@ def Popen_hidden(cmd: Union[str, List[str]], **kwargs) -> subprocess.Popen:
     safe_kwargs = get_hidden_subprocess_kwargs(**kwargs)
     if "shell" not in safe_kwargs:
         safe_kwargs["shell"] = False
-    return subprocess.Popen(cmd, **safe_kwargs)
+    process = subprocess.Popen(cmd, **safe_kwargs)
+    with _active_lock:
+        _active.add(process)
+    return process

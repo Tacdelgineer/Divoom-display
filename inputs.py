@@ -128,6 +128,9 @@ class MiniTooInputAdapter(BaseInputAdapter):
         self.channel_checks_total: int = 0
         self._poll_history: list[float] = []
         self._channel_history: list[float] = []
+        self._consecutive_misses: int = 0
+        self.max_consecutive_misses: int = 8
+        self.ser: Optional[serial.Serial] = None
 
         self.set_poll_rate(poll_rate, bt_mode)
         self._connect()
@@ -181,15 +184,58 @@ class MiniTooInputAdapter(BaseInputAdapter):
         if self.display and hasattr(self.display, "record_traffic"):
             self.display.record_traffic(event_type, count, byte_count)
 
+    def verify_connection(self, timeout: float = 0.6) -> bool:
+        """
+        Verify live bidirectional SPP communication with the physical MiniToo.
+        Returns True ONLY if the device responds with a valid framed Divoom packet.
+        """
+        if not self.ser or not self.ser.is_open:
+            return False
+        try:
+            if self.ser.in_waiting:
+                flushed = self.ser.read(self.ser.in_waiting)
+                self._record_display_traffic("read", 1, len(flushed))
+
+            cmd_pkt = frame_spp(0xBD, bytes([0x13]))
+            self.ser.write(cmd_pkt)
+            self.ser.flush()
+            self._record_display_traffic("write", 1, len(cmd_pkt))
+
+            t0 = time.time()
+            buf = bytearray()
+            while time.time() - t0 < timeout:
+                if self.ser.in_waiting:
+                    chunk = self.ser.read(self.ser.in_waiting)
+                    buf.extend(chunk)
+                    self._record_display_traffic("read", 1, len(chunk))
+                    pkts = extract_packets(bytes(buf))
+                    for cmd, _body in pkts:
+                        if cmd in (0xBD, 0x09, 0x13, 0x04):
+                            self._consecutive_misses = 0
+                            return True
+                time.sleep(0.01)
+            return False
+        except (serial.SerialException, OSError):
+            self.close()
+            return False
+        except Exception:
+            return False
+
     def _connect(self) -> bool:
         if serial is None or not self.port:
             return False
         try:
-            self.ser = serial.Serial(self.port, self.baudrate, timeout=0.04)
-            time.sleep(0.3)
+            self.ser = serial.Serial(self.port, self.baudrate, timeout=0.04, write_timeout=0.5)
+            time.sleep(0.25)
             if self.ser.in_waiting:
                 flushed = self.ser.read(self.ser.in_waiting)
                 self._record_display_traffic("read", 1, len(flushed))
+
+            # Verify live SPP response before claiming connected
+            if not self.verify_connection(timeout=0.7):
+                print(f"[INPUT] Warning: {self.port} opened but MiniToo did not respond to SPP handshake.")
+                self.close()
+                return False
 
             # Ensure device is in Custom/DIY Channel 5
             self.set_channel(5)
@@ -197,11 +243,12 @@ class MiniTooInputAdapter(BaseInputAdapter):
             # Center base volume to 8 for symmetric headroom (+8 / -8)
             self.set_vol(self.target_base_vol)
             self.current_base_vol = self.target_base_vol
+            self._consecutive_misses = 0
             print(f"[INPUT] Connected to MiniToo on {self.port} (Channel 5 active, Centered Base Vol: {self.current_base_vol}, Poll Interval: {self.poll_interval}s)")
             return True
         except Exception as e:
             print(f"[INPUT] Warning: Could not open {self.port} for physical controls: {e}")
-            self.ser = None
+            self.close()
             return False
 
     def query_channel(self) -> Optional[int]:
@@ -226,8 +273,13 @@ class MiniTooInputAdapter(BaseInputAdapter):
                     pkts = extract_packets(bytes(buf))
                     for cmd, body in pkts:
                         if cmd == 0xBD and len(body) >= 3 and body[0] == 0x13:
+                            self._consecutive_misses = 0
                             return body[2]
                 time.sleep(0.005)
+            self._consecutive_misses += 1
+            if self._consecutive_misses >= self.max_consecutive_misses:
+                self.close()
+                raise serial.SerialException("MiniToo stopped responding to channel queries")
         except (serial.SerialException, OSError) as e:
             self.close()
             raise serial.SerialException(f"Serial communication lost: {e}")
@@ -277,8 +329,13 @@ class MiniTooInputAdapter(BaseInputAdapter):
                     pkts = extract_packets(bytes(buf))
                     for cmd, body in pkts:
                         if cmd == 0x09 and len(body) >= 1:
+                            self._consecutive_misses = 0
                             return body[0]
                 time.sleep(0.005)
+            self._consecutive_misses += 1
+            if self._consecutive_misses >= self.max_consecutive_misses:
+                self.close()
+                raise serial.SerialException("MiniToo stopped responding (connection lost)")
         except (serial.SerialException, OSError) as e:
             self.close()
             raise serial.SerialException(f"Serial communication lost: {e}")

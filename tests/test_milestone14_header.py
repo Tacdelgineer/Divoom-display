@@ -208,7 +208,8 @@ def test_header_independent_of_connection_status(mock_tk_app):
     # Settings and Creator must remain fully clickable and enabled
     assert app.btn_settings["state"] == "normal"
     assert app.btn_creator["state"] == "normal"
-    assert app.btn_auto["state"] == "normal"
+    # Startup is deliberately unavailable under the manual-launch-only policy.
+    assert app.btn_auto["state"] == "disabled"
     assert app.btn_device["state"] == "normal"
 
 

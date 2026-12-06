@@ -94,6 +94,10 @@ ALL_PRESETS = [PRESET_ALL, PRESET_AI, PRESET_CRYPTO, PRESET_STOCKS, PRESET_SIGNA
 
 def get_app_dir() -> str:
     """Return platform-appropriate application configuration directory."""
+    isolated = os.environ.get("AI_DESK_DATA_DIR")
+    if isolated:
+        os.makedirs(isolated, exist_ok=True)
+        return isolated
     if sys.platform == "win32":
         base = os.environ.get("APPDATA")
         if not base:
@@ -361,7 +365,49 @@ class DashboardConfig:
                         break
                 if parent_sec is None or self.enabled_sections.get(parent_sec, True):
                     active.append(p)
-        return active if active else ["btc"]
+        return active
+
+    def get_desktop_pages(self) -> List[str]:
+        """Enabled cards in sections actually displayed by the desktop view."""
+        if self.target_device in ("ditoo", "preview") and not self.creator_mode:
+            return []
+        sections = [self.focus_section] if self.focus_section else self.sections_order
+        pages = set()
+        for section in sections:
+            if self.enabled_sections.get(section, True):
+                pages.update(p for p in self.section_cards.get(section, [])
+                             if self.enabled_cards.get(p, True))
+        if any(p in pages for p in ("btc", "eth", "sol", "doge", "pepe")):
+            pages.discard("crypto")  # The desktop draws individual asset cards.
+        unused_stock = "stocks_market_cap" if self.stock_mode == "volatile" else "stocks_volatile"
+        pages.discard(unused_stock)
+        # The stock view uses the section's card toggle for either ranking mode.
+        if self.stock_mode == "volatile" and "stocks_market_cap" in {
+                p for s in sections if self.enabled_sections.get(s, True)
+                for p in self.section_cards.get(s, []) if self.enabled_cards.get(p, True)}:
+            pages.add("stocks_volatile")
+        return [p for p in self.page_order if p in pages]
+
+    def hardware_enabled(self, device: str) -> bool:
+        """Only the selected device may discover, connect, poll, or retry."""
+        target = self.target_device
+        if target == "auto":
+            target = self.last_successful_device or "minitoo"
+        if target not in (device, "dual"):
+            return False
+        if device == "minitoo":
+            return bool(self.get_active_pages())
+        return bool(self.ditoo_auto_connect and (
+            (self.ditoo_enabled_crypto_page and self.ditoo_enabled_cryptos) or
+            (self.ditoo_enabled_stock_page and self.ditoo_stock_tickers)))
+
+    def ditoo_data_enabled(self) -> bool:
+        target = self.target_device
+        if target == "auto":
+            target = self.last_successful_device or "minitoo"
+        return target in ("ditoo", "dual", "preview") and bool(
+            (self.ditoo_enabled_crypto_page and self.ditoo_enabled_cryptos) or
+            (self.ditoo_enabled_stock_page and self.ditoo_stock_tickers))
 
     @classmethod
     def load(cls) -> DashboardConfig:

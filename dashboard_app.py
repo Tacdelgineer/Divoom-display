@@ -35,6 +35,7 @@ from config import (
     DashboardConfig,
     get_log_path,
     ALL_PAGE_IDS,
+    PAGE_LABELS,
     ALL_SECTIONS,
     SECTION_TITLES,
     SECTION_CRYPTO,
@@ -219,6 +220,7 @@ class DesktopDashboardApp:
         self.preset_bounds: Dict[str, Tuple[int, int, int, int]] = {}
         self.btn_bounds: Dict[str, Tuple[int, int, int, int]] = {}
         self.focus_btn_bounds: Dict[str, Tuple[int, int, int, int]] = {}
+        self.hero_btn_bounds: Dict[str, Tuple[int, int, int, int]] = {}
         self.device_btn_bounds: Dict[str, Tuple[int, int, int, int]] = {}
         self.creator_btn_bounds: Dict[str, Tuple[int, int, int, int]] = {}
         self.ditoo_btn_bounds: Dict[str, Tuple[int, int, int, int]] = {}
@@ -937,6 +939,32 @@ class DesktopDashboardApp:
                 self._render_gui()
                 return
 
+        # 1B. Central MiniToo Device Preview Hero controls
+        for h_key, (hx1, hy1, hx2, hy2) in self.hero_btn_bounds.items():
+            if hx1 <= canvas_x <= hx2 and hy1 <= canvas_y <= hy2:
+                active_pages = self.config.get_active_pages()
+                if h_key == "prev" and active_pages:
+                    cur_p = self.state.minitoo_active_page
+                    idx = active_pages.index(cur_p) if cur_p in active_pages else 0
+                    self.minitoo.push_page(active_pages[(idx - 1) % len(active_pages)])
+                    self._render_gui()
+                    return
+                elif h_key == "next" and active_pages:
+                    cur_p = self.state.minitoo_active_page
+                    idx = active_pages.index(cur_p) if cur_p in active_pages else 0
+                    self.minitoo.push_page(active_pages[(idx + 1) % len(active_pages)])
+                    self._render_gui()
+                    return
+                elif h_key == "autocycle":
+                    self.config.auto_cycle = not self.config.auto_cycle
+                    self.config.save()
+                    self.minitoo.update_config(self.config)
+                    self._render_gui()
+                    return
+                elif h_key == "device_panel":
+                    self._open_device_panel()
+                    return
+
         # 2. Focus Mode buttons on canvas
         if "back_all" in self.focus_btn_bounds:
             bx1, by1, bx2, by2 = self.focus_btn_bounds["back_all"]
@@ -1142,6 +1170,7 @@ class DesktopDashboardApp:
         self.canvas.delete("all")
         self.card_bounds.clear()
         self.focus_btn_bounds.clear()
+        self.hero_btn_bounds.clear()
         self.stock_mode_bounds.clear()
         self.ditoo_btn_bounds.clear()
         self.ditoo_crypto_bounds.clear()
@@ -1328,6 +1357,10 @@ class DesktopDashboardApp:
         gap = ui_scale.gap
         avail_w = cur_w - 2 * margin
 
+        # Central Physical Device Preview Hero (anchors MiniToo experience)
+        if getattr(self.config, "target_device", "minitoo").lower() in ("minitoo", "auto", "dual"):
+            curr_y = self._draw_minitoo_device_hero(curr_y, cur_w)
+
         for sec_id in self.config.sections_order:
             if not self.config.enabled_sections.get(sec_id, True):
                 continue
@@ -1349,40 +1382,43 @@ class DesktopDashboardApp:
             curr_y += ui_scale.s(14)
 
             # Section Header Text
-            self.canvas.create_text(
+            title_item = self.canvas.create_text(
                 margin,
                 curr_y + ui_scale.s(10),
-                text=f"─── [ {sec_title} ] ",
+                text=f"─── [ {sec_title} ]",
                 font=ui_scale.f_section_title,
                 fill=sec_color,
                 anchor="w",
             )
+            tb = self.canvas.bbox(title_item)
+            title_end_x = (tb[2] + ui_scale.s(12)) if tb else (margin + ui_scale.s(220))
 
-            # Dedicated Focus button beside section header
-            fx1 = margin + ui_scale.s(150)
+            # Right-aligned Focus button (never overlaps section title at any DPI)
+            fx2 = cur_w - margin
+            fx1 = fx2 - ui_scale.s(76)
             fy1 = curr_y
-            fx2 = fx1 + ui_scale.s(78)
             fy2 = curr_y + ui_scale.s(22)
             self.canvas.create_rectangle(fx1, fy1, fx2, fy2, fill="#131B2A", outline="#25354F", width=1)
             self.canvas.create_text(
                 (fx1 + fx2) // 2,
-                curr_y + ui_scale.s(10),
-                text="[ 🔍 FOCUS ]",
+                curr_y + ui_scale.s(11),
+                text="FOCUS",
                 font=ui_scale.f_btn,
                 fill=C_ACTIVE_CYAN,
                 anchor="center",
             )
             self.focus_btn_bounds[sec_id] = (fx1, fy1, fx2, fy2)
 
-            # Subtle trailing divider across section
-            self.canvas.create_line(
-                fx2 + ui_scale.s(10),
-                curr_y + ui_scale.s(10),
-                cur_w - margin,
-                curr_y + ui_scale.s(10),
-                fill="#161F2E",
-                width=1,
-            )
+            # Subtle divider line between title and Focus button
+            if fx1 - ui_scale.s(10) > title_end_x:
+                self.canvas.create_line(
+                    title_end_x,
+                    curr_y + ui_scale.s(11),
+                    fx1 - ui_scale.s(10),
+                    curr_y + ui_scale.s(11),
+                    fill="#161F2E",
+                    width=1,
+                )
             curr_y += ui_scale.s(28)
 
             # Cards in this section
@@ -2009,6 +2045,210 @@ class DesktopDashboardApp:
 
         curr_y = c3_y2 + gap
         return curr_y + ui_scale.s(10)
+
+    def _get_page_authority_badge(self, page: Optional[PageData]) -> Tuple[str, str]:
+        """Return (label, color) truthfully distinguishing LIVE, STALE, and UNAVAILABLE data."""
+        if page is None or page.is_offline:
+            return ("UNAVAILABLE", C_RED)
+        auths = set()
+        if page.primary_metric and page.primary_metric.authority:
+            auths.add(page.primary_metric.authority.upper())
+        if page.secondary_metric and page.secondary_metric.authority:
+            auths.add(page.secondary_metric.authority.upper())
+        for m in (page.extra_metrics or []):
+            if m.authority:
+                auths.add(m.authority.upper())
+        for v in (page.metrics_provenance or {}).values():
+            if v:
+                auths.add(str(v).upper())
+        if "STALE_CACHE" in auths or "STALE" in auths:
+            return ("STALE CACHE", C_AMBER)
+        if "AUTHORITATIVE" in auths or "CALCULATED" in auths or page.stocks_data or page.signals_data or page.sparkline_data or page.items_list:
+            return ("LIVE DATA", C_GREEN)
+        if "UNAVAILABLE" in auths:
+            return ("UNAVAILABLE", C_RED)
+        return ("LIVE DATA", C_GREEN)
+
+    def _draw_minitoo_device_hero(self, curr_y: int, cur_w: int) -> int:
+        """
+        Draw the central physical Divoom MiniToo device preview hero panel.
+        Displays the exact live 128x128 pixel screen inside a retro MiniToo bezel,
+        truthful data authority badge, hardware status, and direct page controls.
+        """
+        margin = ui_scale.grid_margin
+        gap = ui_scale.gap
+        x1 = margin
+        y1 = curr_y
+        x2 = cur_w - margin
+
+        # Responsive sizing for the MiniToo screen preview
+        screen_px = ui_scale.s(152)
+        bezel_pad = ui_scale.s(12)
+        hero_h = max(ui_scale.s(216), screen_px + bezel_pad * 2 + ui_scale.s(38))
+        y2 = y1 + hero_h
+
+        is_conn = self.state.minitoo_connected
+        st_code = getattr(self.state, "minitoo_state", "CONNECTED" if is_conn else "OFFLINE").upper()
+        border_col = "#1B4D36" if is_conn else "#223048"
+
+        # Outer hero card
+        self.canvas.create_rectangle(x1, y1, x2, y2, fill="#0D131F", outline=border_col, width=1)
+        # Subtle top cyan accent bar
+        self.canvas.create_rectangle(x1, y1, x2, y1 + 2, fill=C_ACTIVE_CYAN if is_conn else "#243752", outline="")
+
+        # --- LEFT: Physical MiniToo Retro Bezel + Live Pixel Frame ---
+        bx1 = x1 + ui_scale.s(20)
+        by1 = y1 + ui_scale.s(14)
+        bx2 = bx1 + screen_px + bezel_pad * 2
+        by2 = by1 + screen_px + bezel_pad * 2
+
+        # Hardware chassis bezel
+        self.canvas.create_rectangle(bx1, by1, bx2, by2, fill="#151C2B", outline="#2F405C", width=2)
+        sx = bx1 + bezel_pad
+        sy = by1 + bezel_pad
+
+        mini_img = self.minitoo._render_active_frame()
+        if mini_img is not None:
+            m_scaled = mini_img.resize((screen_px, screen_px), Image.Resampling.NEAREST)
+            self._minitoo_photo = ImageTk.PhotoImage(m_scaled)
+            self.canvas.create_image(sx, sy, image=self._minitoo_photo, anchor="nw")
+            self.canvas.create_rectangle(sx - 1, sy - 1, sx + screen_px, sy + screen_px, outline="#080B12", width=1)
+        else:
+            self.canvas.create_rectangle(sx, sy, sx + screen_px, sy + screen_px, fill="#090D16", outline="#1F2B40")
+            self.canvas.create_text(
+                sx + screen_px // 2,
+                sy + screen_px // 2,
+                text="LOADING\nLIVE FRAME...",
+                font=ui_scale.f_meta,
+                fill=C_TEXT_DIM,
+                anchor="center",
+                justify="center",
+            )
+
+        # Tiny hardware status LED + model label under bezel
+        led_col = C_GREEN if is_conn else C_AMBER
+        self.canvas.create_oval(
+            bx1 + ui_scale.s(4), by2 + ui_scale.s(6),
+            bx1 + ui_scale.s(10), by2 + ui_scale.s(12),
+            fill=led_col, outline="",
+        )
+        self.canvas.create_text(
+            bx1 + ui_scale.s(16),
+            by2 + ui_scale.s(9),
+            text="DIVOOM MINITOO · 160×128 IPS",
+            font=ui_scale.f_meta,
+            fill=C_TEXT_DIM,
+            anchor="w",
+        )
+
+        # --- RIGHT: Active Page Info, Authority Pill & Controls ---
+        rx = bx2 + ui_scale.s(26)
+        ry = y1 + ui_scale.s(18)
+
+        active_page_id = self.state.minitoo_active_page
+        active_pages = self.config.get_active_pages()
+        page_idx = (active_pages.index(active_page_id) + 1) if active_page_id in active_pages else 1
+        page_label = PAGE_LABELS.get(active_page_id, active_page_id.upper()).upper()
+        page_data = self.state.get_page(active_page_id)
+        auth_label, auth_col = self._get_page_authority_badge(page_data)
+
+        # Eyebrow label
+        self.canvas.create_text(
+            rx, ry,
+            text=f"LIVE DEVICE PREVIEW  ·  PAGE {page_idx}/{max(1, len(active_pages))}",
+            font=ui_scale.f_meta,
+            fill=C_ACTIVE_CYAN,
+            anchor="w",
+        )
+
+        # Main Active Page Title
+        self.canvas.create_text(
+            rx, ry + ui_scale.s(24),
+            text=page_label,
+            font=ui_scale.f_section_title,
+            fill=C_TEXT_WHITE,
+            anchor="w",
+        )
+
+        # Status + Authority Badges Row
+        badge_y = ry + ui_scale.s(48)
+        port_shown = getattr(self.minitoo, "port", None) or self.config.minitoo_port or "AUTO"
+        hw_text = f"● CONNECTED ({port_shown})" if is_conn else f"○ {st_code} ({port_shown})"
+        hw_col = C_GREEN if is_conn else (C_RED if "OFF" in st_code or "NOT FOUND" in st_code else C_AMBER)
+
+        self.canvas.create_text(
+            rx, badge_y,
+            text=hw_text,
+            font=ui_scale.f_secondary_metric,
+            fill=hw_col,
+            anchor="w",
+        )
+
+        # Data Authority Pill on right side of hero
+        pill_text = f"● {auth_label}"
+        self.canvas.create_text(
+            x2 - ui_scale.s(20), badge_y,
+            text=pill_text,
+            font=ui_scale.f_meta,
+            fill=auth_col,
+            anchor="e",
+        )
+
+        # Subtle info line (source / knob / mode)
+        bt_mode = getattr(self.config, "minitoo_bt_mode", "NORMAL").replace("_", " ")
+        knob_txt = "KNOB ON" if getattr(self.config, "minitoo_knob_enabled", True) else "KNOB OFF"
+        src_txt = (page_data.source_info[:42] if (page_data and page_data.source_info) else f"{bt_mode} · {knob_txt}")
+        self.canvas.create_text(
+            rx, badge_y + ui_scale.s(22),
+            text=f"{src_txt}  ·  Click any card below to send to MiniToo",
+            font=ui_scale.f_meta,
+            fill=C_TEXT_DIM,
+            anchor="w",
+        )
+
+        # Action Buttons Row (PREV, NEXT, AUTO CYCLE, DEVICE/FIX)
+        btn_y1 = y2 - ui_scale.s(46)
+        btn_y2 = y2 - ui_scale.s(16)
+        btn_x = rx
+        btn_gap = ui_scale.s(8)
+
+        auto_on = self.config.auto_cycle
+        buttons = [
+            ("prev", "◀ PREV", ui_scale.s(84), "#111A2B", C_TEXT_WHITE, "#273854"),
+            ("next", "NEXT ▶", ui_scale.s(84), "#111A2B", C_TEXT_WHITE, "#273854"),
+            (
+                "autocycle",
+                f"CYCLE: {'ON' if auto_on else 'OFF'}",
+                ui_scale.s(106),
+                "#0D261B" if auto_on else "#111A2B",
+                C_GREEN if auto_on else C_TEXT_MUTED,
+                "#1B4D36" if auto_on else "#273854",
+            ),
+            (
+                "device_panel",
+                "HARDWARE" if is_conn else "⚡ FIX LINK",
+                ui_scale.s(108),
+                "#111A2B" if is_conn else "#0E2D20",
+                C_ACTIVE_CYAN if is_conn else C_GREEN,
+                "#1C3B52" if is_conn else "#1E6647",
+            ),
+        ]
+
+        for b_key, b_text, b_w, b_bg, b_fg, b_out in buttons:
+            if btn_x + b_w <= x2 - ui_scale.s(12):
+                self.canvas.create_rectangle(btn_x, btn_y1, btn_x + b_w, btn_y2, fill=b_bg, outline=b_out, width=1)
+                self.canvas.create_text(
+                    btn_x + b_w // 2,
+                    (btn_y1 + btn_y2) // 2,
+                    text=b_text,
+                    font=ui_scale.f_btn,
+                    fill=b_fg,
+                    anchor="center",
+                )
+                self.hero_btn_bounds[b_key] = (btn_x, btn_y1, btn_x + b_w, btn_y2)
+                btn_x += b_w + btn_gap
+
+        return y2 + gap + ui_scale.s(4)
 
     def _draw_dual_preview_panel(self, curr_y: int, cur_w: int) -> int:
         margin = ui_scale.grid_margin

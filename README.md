@@ -14,11 +14,11 @@ A high-performance retro desktop command center and physical desk companion for 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=flat-square&logo=windows)](https://www.microsoft.com/windows)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 [![Hardware](https://img.shields.io/badge/Displays-Desktop%20%7C%20MiniToo%20%7C%20Ditoo-00F5D4?style=flat-square)](#-supported-displays--modes)
-[![Version](https://img.shields.io/badge/Release-v0.5.0--M15-orange?style=flat-square)](docs/RELEASE_NOTES_v0.1.0.md)
+[![Version](https://img.shields.io/badge/Release-v1.0.0--rc1-orange?style=flat-square)](https://github.com/Tacdelgineer/Divoom-display/releases)
 
 <br/>
 
-<img src="assets/screenshots/desktop-all-1080p.png" alt="AI Desk Dashboard 1080p Command Center" width="960" />
+<img src="assets/screenshots/desktop-hero-device-preview.png" alt="AI Desk Dashboard — Central MiniToo Device Preview & Live Command Center" width="960" />
 
 </div>
 
@@ -100,12 +100,13 @@ A high-performance retro desktop command center and physical desk companion for 
 
 ## 🚀 Quick Start
 
-### Path A: Windows App (No Python Required)
-1. Download the standalone executable from [Releases](https://github.com/Tacdelgineer/Divoom-display/releases): `AI Desk Dashboard.exe`.
-2. *(Optional)* Pair your Divoom MiniToo with Windows via Bluetooth Settings.
+### Path A: Windows Standalone App (No Python Required)
+1. Download `AI Desk Dashboard.exe` from [GitHub Releases](https://github.com/Tacdelgineer/Divoom-display/releases).
+   > **Note (Windows SmartScreen):** Because this open-source binary is currently unsigned, Windows Defender SmartScreen may show a prompt on first launch — click **More info → Run anyway**.
+2. *(Optional — for physical MiniToo display)* Pair **`Divoom MiniToo-Audio`** (Bluetooth Classic, not just `Divoom MiniToo-App`) in **Windows Settings → Bluetooth & devices → Add device → Bluetooth**.
 3. Launch `AI Desk Dashboard.exe`.
-4. The dashboard automatically discovers your MiniToo COM port and begins live desktop rendering.
-5. Click **SETTINGS** to customize sections, reorder cards, toggle presets, or configure Claude accounts.
+4. The central **Live Device Preview** mirrors your MiniToo screen in real time — click any card or turn the MiniToo's physical rotary knob to switch pages.
+5. If Bluetooth ever drops or Windows changes your COM port, click the device status pill → **`[ ⚡ FIX CONNECTION ]`** for automatic recovery.
 
 ### Path B: Developer Setup
 
@@ -129,7 +130,21 @@ See [docs/INSTALL.md](docs/INSTALL.md) for complete installation instructions an
 
 ---
 
-## 📊 Supported Sections & Data Sources
+## 📊 Verified Integrations & Data Authority
+
+Every card declares its data authority truthfully — **unavailable metrics display `N/A` and are never fabricated**.
+
+| Integration | Status | Source | Notes |
+| :--- | :--- | :--- | :--- |
+| **Crypto (BTC, ETH, SOL, DOGE, PEPE)** | Live (`AUTHORITATIVE`) | CoinGecko Public API | Zero keys required; 60s cache fallback (`STALE_CACHE`) if offline. |
+| **US Equities (Top 10 Market Cap & Volatility)** | Live (`AUTHORITATIVE`) | Yahoo Finance Public | Live intraday & after-hours; shows `CLOSED` when markets are closed. |
+| **Polymarket Signals & Headlines** | Live (`CALCULATED`) | Polymarket Gamma API + RSS | Public read-only odds (no wallets, no keys, no trading). |
+| **OpenAI Codex Quota** | Live (`AUTHORITATIVE`) | `~/.codex/auth.json` | Displays real 5-Hour & Weekly `% LEFT` when signed into Codex CLI. |
+| **Google Gemini / Antigravity Quota** | Live (`AUTHORITATIVE`) | Local `agy -p /usage` | Displays real Pro & Flash `% LEFT` when Antigravity CLI is installed. |
+| **Anthropic Claude** | Diagnostics (`UNAVAILABLE` quota) | `~/.claude.json` | Displays masked profile, plan tier, auth type & env precedence; quota `%` honestly shows `N/A` since Claude Code CLI does not expose a local quota API. |
+| **Local PC Telemetry** | Live (`AUTHORITATIVE`) | `nvidia-smi` + `psutil` | Live GPU load/temp, CPU, and RAM. |
+| **Remote GPU Node (Optional)** | Live (`AUTHORITATIVE`) | SSH (`dgx` or custom host) | Optional; shows `OFFLINE` if no remote SSH host is configured. |
+| **Workstation Services, Git & AI Activity** | Live (`CALCULATED`) | Local TCP probes, `git`, process list | Fully local, non-blocking checks. |
 
 ### 1. Crypto Markets Section
 - **Assets**: BTC (Bitcoin), ETH (Ethereum), SOL (Solana), DOGE (Dogecoin), PEPE (Pepe).
@@ -142,7 +157,7 @@ See [docs/INSTALL.md](docs/INSTALL.md) for complete installation instructions an
 - **OpenAI Codex**: Authoritative chatgpt backend API via `~/.codex/auth.json`. Displays 5-Hour and Weekly `% LEFT`.
 - **Google Gemini / Antigravity**: Live Google backend quota via headless `agy -p /usage`. Displays 5-Hour and Weekly `% LEFT`.
 - **Anthropic Claude Diagnostics**:
-  - Exposes active account identity with privacy masking (`no***@gmail.com`).
+  - Exposes active account identity with privacy masking (`de***@example.com`).
   - Reports subscription plan (`Claude Pro`) and authentication type (`Subscription (OAuth)`).
   - Probes environment variables (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, etc.) and documents precedence.
   - Supports isolated secondary authentication directories (`~/.claude-secondary`) without credential scraping or session hijacking.
@@ -212,7 +227,7 @@ For detailed protocol specifications, SPP framing diagrams, and remote SSH flow,
 
 - **100% Local Execution**: All metrics collection and rendering executes strictly on your local machine.
 - **Zero Secret Ingestion**: The dashboard configuration (`config.json`) stores only UI preferences. It **never** stores API keys, OAuth tokens, or passwords.
-- **Masked Account Identities**: Emails and account identifiers are strictly masked in diagnostics (e.g. `no***@gmail.com`).
+- **Masked Account Identities**: Emails and account identifiers are strictly masked in diagnostics (e.g. `de***@example.com`).
 - **Defense in Depth**: Subprocess invocations for local CLIs (`agy`, `git`, `ssh`) run directly via system binary paths without shell interpolation (`shell=False`).
 - **No Third-Party Telemetry**: Zero analytics, trackers, or telemetry beacons.
 
@@ -221,7 +236,7 @@ For detailed protocol specifications, SPP framing diagrams, and remote SSH flow,
 ## 🛠️ Development & Testing
 
 ```powershell
-# Run full unit test suite (30 tests, mock-isolated)
+# Run full unit test suite (102 tests, mock-isolated)
 pytest tests/ -v
 
 # Run headless dashboard terminal status report

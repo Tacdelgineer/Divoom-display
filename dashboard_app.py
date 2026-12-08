@@ -86,14 +86,25 @@ def rgb_to_hex(color: Any, default: str = "#3B82F6") -> str:
     return default
 
 
+def _log_startup(msg: str) -> None:
+    log_file = get_log_path()
+    try:
+        with open(log_file, "a", encoding="utf-8") as f:
+            ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            f.write(f"[{ts}] {msg}\n")
+    except Exception:
+        pass
+
+
 def setup_logging():
     log_file = get_log_path()
     try:
         with open(log_file, "a", encoding="utf-8") as f:
             ts = time.strftime("%Y-%m-%d %H:%M:%S")
             f.write(f"\n[{ts}] === AI Desk Dashboard Launch (Option B Developer Dashboard) ===\n")
-            f.write(f"[{ts}] Python: {sys.version.split()[0]} | Frozen: {getattr(sys, 'frozen', False)}\n")
+            f.write(f"[{ts}] Python: {sys.version.split()[0]} | Frozen: {getattr(sys, 'frozen', False)} | PID: {os.getpid()}\n")
             f.write(f"[{ts}] Executable: {sys.executable}\n")
+            f.write(f"[{ts}] CWD: {os.getcwd()}\n")
     except Exception:
         pass
 
@@ -296,6 +307,13 @@ class DesktopDashboardApp:
             self._sync_hardware_workers()
 
         self._render_gui(force=True)
+        # Guarantee the main window is visible and raised when launched from Explorer/shortcut
+        try:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+        except Exception:
+            pass
 
     # ==========================================================================
     # WIDGET FACTORY HELPERS
@@ -1854,8 +1872,16 @@ class DesktopDashboardApp:
             name: bool(worker._thread and worker._thread.is_alive())
             for name, worker in (("collectors", self.engine), ("minitoo", self.minitoo), ("ditoo", self.ditoo))
         })
-        self.root.destroy()
-        sys.exit(0)
+        from lifecycle import release as release_lifecycle
+        release_lifecycle()
+        try:
+            self.root.quit()
+        except Exception:
+            pass
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
 
     # ==========================================================================
     # CANVAS INTERACTION (ZERO-FLICKER TARGETS)
@@ -2327,7 +2353,7 @@ class DesktopDashboardApp:
                 self._register_click(f"smode_{mk}", (tx, ty1, tx + mw, ty2), lambda m=mk: self._set_stock_mode(m))
                 tx += mw + ui_scale.s(4)
 
-        if avail_w >= ui_scale.s(560):
+        if (x2 - tx) >= ui_scale.s(190):
             self.canvas.create_text(
                 x2 - ui_scale.s(14), y1 + hdr_h // 2,
                 text="Click row to send to MiniToo",
@@ -2842,17 +2868,55 @@ class DesktopDashboardApp:
 def main():
     if "--minimized" in sys.argv:
         return
-    from lifecycle import initialize
-    if not initialize():
-        return
     setup_logging()
-    root = tk.Tk()
-    app = DesktopDashboardApp(root)
+    from lifecycle import initialize, release, focus_existing_instance, show_error_dialog
+
+    app = None
     try:
+        if not initialize():
+            if focus_existing_instance("AI Desk Dashboard", timeout=0.6):
+                _log_startup("Single-instance check: brought existing AI Desk Dashboard window to front.")
+                return
+            _log_startup("Single-instance lock held by another process with no visible window.")
+            show_error_dialog(
+                "AI Desk Dashboard — Already Running",
+                "Another instance of AI Desk Dashboard is already running in the background "
+                "and holds the application lock, but no visible window was found.\n\n"
+                "Open Task Manager, end any existing 'AI Desk Dashboard.exe' process, and launch again.\n\n"
+                f"Startup log:\n{get_log_path()}",
+            )
+            return
+
+        _log_startup("Single-instance lock acquired; creating Tkinter window.")
+        root = tk.Tk()
+        app = DesktopDashboardApp(root)
+        _log_startup("Window initialized cleanly; entering mainloop.")
         root.mainloop()
+        _log_startup("Mainloop exited cleanly.")
+    except SystemExit:
+        raise
+    except Exception as exc:
+        import traceback
+        log_file = get_log_path()
+        try:
+            with open(log_file, "a", encoding="utf-8") as f:
+                ts = time.strftime("%Y-%m-%d %H:%M:%S")
+                f.write(f"[{ts}] FATAL STARTUP/RUNTIME ERROR:\n")
+                traceback.print_exc(file=f)
+        except Exception:
+            pass
+        release()
+        show_error_dialog(
+            "AI Desk Dashboard — Startup Error",
+            f"AI Desk Dashboard encountered an error and could not open:\n\n"
+            f"{type(exc).__name__}: {exc}\n\n"
+            f"Full error details were written to:\n{log_file}",
+        )
+        sys.exit(1)
     finally:
-        if not app._closing:
+        if app is not None and not app._closing:
             app._on_close()
+        release()
 
 
 if __name__ == "__main__":

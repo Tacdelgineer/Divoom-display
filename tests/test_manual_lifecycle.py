@@ -124,3 +124,40 @@ def test_exit_reaps_a_grandchild(tmp_path):
         if process.poll() is None:
             process.kill()
 
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows mutex semantics")
+def test_mutex_release_allows_immediate_reopen():
+    root = Path(__file__).resolve().parents[1]
+    code = "\n".join([
+        "import lifecycle",
+        "assert lifecycle.initialize()",
+        "assert not lifecycle.initialize()",
+        "lifecycle.release()",
+        "assert lifecycle.initialize()",
+        "lifecycle.release()",
+    ])
+    res = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, timeout=10)
+    assert res.returncode == 0, f"stderr={res.stderr}"
+
+
+def test_default_caches_resolve_in_app_data_dir_not_cwd(tmp_path, monkeypatch):
+    app_dir = tmp_path / "isolated_data"
+    cwd_dir = tmp_path / "readonly_cwd"
+    cwd_dir.mkdir()
+    monkeypatch.setenv("AI_DESK_DATA_DIR", str(app_dir))
+    monkeypatch.chdir(cwd_dir)
+
+    from collectors import DgxSparkCollector, MultiCryptoCollector, ServicesCollector
+    from market_provider import YahooFinanceMarketDataProvider
+    from signals_provider import PolymarketSignalsProvider
+
+    for obj in (
+        DgxSparkCollector(),
+        MultiCryptoCollector(),
+        ServicesCollector(),
+        YahooFinanceMarketDataProvider(),
+        PolymarketSignalsProvider(),
+    ):
+        assert Path(obj.cache_file).parent == app_dir
+        assert not str(obj.cache_file).startswith(str(cwd_dir))
+

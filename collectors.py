@@ -17,6 +17,7 @@ import time
 from typing import Optional, Dict, Any
 
 from models import MetricItem, PageData, CryptoAsset, StockQuote, ClaudeAccountProfile, PredictionMarketSignal, NewsHeadline
+from config import get_cache_path
 from providers import get_provider, UsageData
 from subproc import check_output_hidden, run_hidden
 from market_provider import get_market_data_provider
@@ -201,9 +202,9 @@ class DgxSparkCollector:
 
     _ssh_lock = threading.Lock()
 
-    def __init__(self, host: str = "", cache_file: str = ".dgx_cache.json"):
+    def __init__(self, host: str = "", cache_file: Optional[str] = None):
         self.host = (host or "").strip()
-        self.cache_file = cache_file
+        self.cache_file = cache_file or get_cache_path(".dgx_cache.json")
 
     def _read_cache(self) -> Optional[Dict[str, Any]]:
         if os.path.exists(self.cache_file):
@@ -710,8 +711,8 @@ class MultiCryptoCollector:
     """
     _cache_lock = threading.Lock()
 
-    def __init__(self, cache_file: str = ".crypto_cache.json"):
-        self.cache_file = cache_file
+    def __init__(self, cache_file: Optional[str] = None):
+        self.cache_file = cache_file or get_cache_path(".crypto_cache.json")
 
     def _read_cache(self) -> Optional[Dict[str, Any]]:
         if os.path.exists(self.cache_file):
@@ -896,7 +897,7 @@ class MultiCryptoCollector:
 
 class BtcCollector:
     """Preserves backward compatibility while leveraging MultiCryptoCollector."""
-    def __init__(self, cache_file: str = ".crypto_cache.json"):
+    def __init__(self, cache_file: Optional[str] = None):
         self._crypto = MultiCryptoCollector(cache_file=cache_file)
 
     def collect(self) -> PageData:
@@ -1220,9 +1221,9 @@ class AiActivityCollector:
 class ServicesCollector:
     """Collects lightweight health check statuses for workstation machines and services."""
 
-    def __init__(self, dgx_host: str = "", cache_file: str = ".services_cache.json"):
+    def __init__(self, dgx_host: str = "", cache_file: Optional[str] = None):
         self.dgx_host = (dgx_host or "").strip()
-        self.cache_file = cache_file
+        self.cache_file = cache_file or get_cache_path(".services_cache.json")
 
     def _read_cache(self) -> Optional[Dict[str, Any]]:
         if os.path.exists(self.cache_file):

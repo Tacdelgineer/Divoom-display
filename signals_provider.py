@@ -33,6 +33,7 @@ import xml.etree.ElementTree as ET
 from typing import List, Dict, Optional, Any
 
 from models import PredictionMarketSignal, NewsHeadline
+from config import get_cache_path
 
 
 CACHE_FILE_SIGNALS = ".signals_cache.json"
@@ -313,8 +314,8 @@ class PolymarketSignalsProvider(BaseSignalsProvider):
     """
     name: str = "Polymarket"
 
-    def __init__(self, cache_file: str = CACHE_FILE_SIGNALS):
-        self.cache_file = cache_file
+    def __init__(self, cache_file: Optional[str] = None):
+        self.cache_file = cache_file or get_cache_path(CACHE_FILE_SIGNALS)
 
     def _read_cache(self) -> Optional[Dict[str, Any]]:
         if os.path.exists(self.cache_file):

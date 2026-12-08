@@ -117,6 +117,11 @@ def get_log_path() -> str:
     return os.path.join(get_app_dir(), "launch.log")
 
 
+def get_cache_path(filename: str) -> str:
+    """Resolve runtime cache files inside the writable app data directory (CWD-independent)."""
+    return os.path.join(get_app_dir(), filename)
+
+
 @dataclass
 class DashboardConfig:
     enabled_pages: List[str] = field(default_factory=lambda: list(ALL_PAGE_IDS))

@@ -19,6 +19,7 @@ import urllib.request
 from typing import List, Optional, Dict, Any
 
 from models import StockQuote
+from config import get_cache_path
 
 # Liquid, high-beta US equities watchlist for whole-day volatility scanning
 DEFAULT_STOCK_UNIVERSE = [
@@ -212,8 +213,8 @@ class YahooFinanceMarketDataProvider(BaseMarketDataProvider):
     """
     name = "YahooFinance"
 
-    def __init__(self, cache_file: str = ".stocks_cache.json"):
-        self.cache_file = cache_file
+    def __init__(self, cache_file: Optional[str] = None):
+        self.cache_file = cache_file or get_cache_path(".stocks_cache.json")
         self._cookie_jar = http.cookiejar.CookieJar()
         self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._cookie_jar))
         self._crumb: Optional[str] = None

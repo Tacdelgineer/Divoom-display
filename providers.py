@@ -56,6 +56,9 @@ class UsageData:
     account_identity: Optional[str] = None
     auth_type: Optional[str] = None
     profile: Optional[Any] = None
+    primary_reset_seconds: Optional[float] = None
+    secondary_reset_seconds: Optional[float] = None
+    account_key: Optional[str] = None
 
 
 class BaseProvider:
@@ -68,9 +71,34 @@ class BaseProvider:
 class ClaudeProvider(BaseProvider):
     name = "CLAUDE"
 
+    def __init__(self, dgx_host: str = "", config_dir: Optional[str] = None):
+        self.dgx_host = dgx_host
+        self.config_dir = config_dir
+
     def get_usage(self) -> UsageData:
         import claude_usage
-        raw = claude_usage.read_claude_usage()
+        if self.config_dir:
+            prof = claude_usage.read_claude_account_profile(config_dir=self.config_dir, is_active=False)
+            raw = {
+                "account_profile": prof,
+                "masked_account": prof.account_identity_masked,
+                "plan_tier": prof.plan,
+                "auth_type": prof.auth_type,
+                "five_hour_used_pct": prof.five_hour_used_pct,
+                "five_hour_remaining_pct": prof.five_hour_remaining_pct,
+                "five_hour_reset_str": prof.five_hour_reset or "N/A",
+                "week_used_pct": prof.weekly_used_pct,
+                "week_remaining_pct": prof.weekly_remaining_pct,
+                "week_reset_str": prof.weekly_reset or "N/A",
+                "model_name": "CLAUDE",
+                "is_live": prof.usage_available,
+                "is_stale": prof.authority == "STALE_CACHE",
+                "authority": prof.authority,
+                "fetched_at": prof.fetched_at,
+                "source_description": "api.anthropic.com/api/oauth/usage" if prof.usage_available else f"{self.config_dir} ({prof.status_text})",
+            }
+        else:
+            raw = claude_usage.read_claude_usage(dgx_host=self.dgx_host)
 
         model = raw.get("model_name", "OPUS 5")
         fetched_at_str = raw.get("fetched_at")
@@ -108,32 +136,32 @@ class ClaudeProvider(BaseProvider):
             except Exception:
                 pass
 
-        p_val = f"{int(fh_rem)}% LEFT (cached)" if fh_rem is not None else "N/A"
-        s_val = f"{int(wk_rem)}% LEFT (cached)" if wk_rem is not None else "N/A"
+        p_val = f"{int(round(fh_rem))}% LEFT" if (fh_rem is not None and is_live) else (f"{int(round(fh_rem))}% LEFT (cached)" if fh_rem is not None else "N/A")
+        s_val = f"{int(round(wk_rem))}% LEFT" if (wk_rem is not None and is_live) else (f"{int(round(wk_rem))}% LEFT (cached)" if wk_rem is not None else "N/A")
 
         return UsageData(
             provider_name="CLAUDE",
             primary_label="5H",
-            primary_pct=int(fh_used) if fh_used is not None else None,
+            primary_pct=int(round(fh_used)) if fh_used is not None else None,
             primary_reset=fh_reset,
             primary_status="ACTIVE" if is_live else ("STALE" if is_stale else "READY"),
             secondary_label="WEEK",
-            secondary_pct=int(wk_used) if wk_used is not None else None,
+            secondary_pct=int(round(wk_used)) if wk_used is not None else None,
             secondary_reset=wk_reset,
             model=model,
             plan_tier=plan_tier,
             is_stale=is_stale,
-            freshness=freshness,
+            freshness="LIVE" if is_live else freshness,
             metrics_classification=classification,
-            source_description=f"~/.claude.json ({freshness})",
+            source_description=raw.get("source_description") or f"~/.claude.json ({freshness})",
             raw_primary_value=p_val,
-            raw_primary_semantic="REMAINING",
-            normalized_primary_used=int(fh_used) if fh_used is not None else None,
-            normalized_primary_remaining=int(fh_rem) if fh_rem is not None else None,
+            raw_primary_semantic="REMAINING" if fh_rem is not None else "UNAVAILABLE",
+            normalized_primary_used=int(round(fh_used)) if fh_used is not None else None,
+            normalized_primary_remaining=int(round(fh_rem)) if fh_rem is not None else None,
             raw_secondary_value=s_val,
-            raw_secondary_semantic="REMAINING",
-            normalized_secondary_used=int(wk_used) if wk_used is not None else None,
-            normalized_secondary_remaining=int(wk_rem) if wk_rem is not None else None,
+            raw_secondary_semantic="REMAINING" if wk_rem is not None else "UNAVAILABLE",
+            normalized_secondary_used=int(round(wk_used)) if wk_used is not None else None,
+            normalized_secondary_remaining=int(round(wk_rem)) if wk_rem is not None else None,
             fetched_at=fetched_at_str,
             authority=raw.get("authority", "UNAVAILABLE"),
             age_seconds=age_sec,
@@ -146,14 +174,19 @@ class ClaudeProvider(BaseProvider):
 class CodexProvider(BaseProvider):
     name = "CODEX"
 
+    def __init__(self, codex_home: Optional[str] = None):
+        self.codex_home = codex_home
+
     def get_usage(self) -> UsageData:
         home = os.path.expanduser("~")
-        auth_file = os.path.join(home, ".codex", "auth.json")
-        state_file = os.path.join(home, ".codex", "state_5.sqlite")
-        global_state_file = os.path.join(home, ".codex", ".codex-global-state.json")
+        base_dir = os.path.expanduser(self.codex_home) if self.codex_home else os.path.join(home, ".codex")
+        auth_file = os.path.join(base_dir, "auth.json")
+        state_file = os.path.join(base_dir, "state_5.sqlite")
+        global_state_file = os.path.join(base_dir, ".codex-global-state.json")
 
         access_token = None
         account_id = None
+        masked_email = None
         plan_type = "PLUS"
 
         if os.path.exists(auth_file):
@@ -163,13 +196,30 @@ class CodexProvider(BaseProvider):
                 tokens = auth.get("tokens", {})
                 access_token = tokens.get("access_token")
                 account_id = tokens.get("account_id")
+                id_tok = tokens.get("id_token") or ""
+                if id_tok and "." in id_tok:
+                    try:
+                        seg = id_tok.split(".")[1]
+                        seg += "=" * (-len(seg) % 4)
+                        jwt_payload = json.loads(base64.urlsafe_b64decode(seg).decode("utf-8", errors="ignore"))
+                        raw_em = jwt_payload.get("email")
+                        if raw_em:
+                            import claude_usage
+                            masked_email = claude_usage.mask_account_identifier(raw_em)
+                        auth_claims = jwt_payload.get("https://api.openai.com/auth") or {}
+                        if auth_claims.get("chatgpt_plan_type"):
+                            plan_type = str(auth_claims["chatgpt_plan_type"]).upper()
+                    except Exception:
+                        pass
             except Exception:
                 pass
 
         primary_pct = None
         primary_reset = None
+        primary_reset_sec = None
         secondary_pct = None
         secondary_reset = None
+        secondary_reset_sec = None
 
         classification = {
             "primary_pct": "unavailable",
@@ -206,6 +256,7 @@ class CodexProvider(BaseProvider):
                         classification["primary_pct"] = "authoritative"
                         sec_left = pw.get("reset_after_seconds")
                         if sec_left is not None:
+                            primary_reset_sec = float(max(0, sec_left))
                             primary_reset = self._format_seconds(sec_left)
                             classification["primary_reset"] = "authoritative"
 
@@ -216,6 +267,7 @@ class CodexProvider(BaseProvider):
                         classification["secondary_pct"] = "authoritative"
                         sec_left = sw.get("reset_after_seconds")
                         if sec_left is not None:
+                            secondary_reset_sec = float(max(0, sec_left))
                             secondary_reset = self._format_seconds(sec_left)
                             classification["secondary_reset"] = "authoritative"
                     fetch_success = True
@@ -283,8 +335,13 @@ class CodexProvider(BaseProvider):
             normalized_secondary_used=secondary_pct,
             normalized_secondary_remaining=rem_s_pct,
             fetched_at=now_iso if fetch_success else None,
-            authority="AUTHORITATIVE_ACCOUNT_DATA / UNOFFICIAL_INTERFACE",
+            authority="AUTHORITATIVE_ACCOUNT_DATA / UNOFFICIAL_INTERFACE" if fetch_success else "UNAVAILABLE",
             age_seconds=max(0.1, time.time() - fetch_start) if fetch_success else None,
+            account_identity=masked_email or (f"acct:{account_id[:6]}..." if account_id else "Not Configured"),
+            auth_type="ChatGPT OAuth" if access_token else "Not Authenticated",
+            primary_reset_seconds=primary_reset_sec,
+            secondary_reset_seconds=secondary_reset_sec,
+            account_key=f"codex:{account_id}" if account_id else None,
         )
 
     def _format_seconds(self, sec: int) -> str:
@@ -399,8 +456,10 @@ class GeminiProvider(BaseProvider):
 
         primary_pct = None
         primary_reset = "N/A"
+        primary_reset_sec = None
         secondary_pct = None
         secondary_reset = "N/A"
+        secondary_reset_sec = None
 
         raw_primary_val = None
         raw_secondary_val = None
@@ -437,10 +496,11 @@ class GeminiProvider(BaseProvider):
 
                         # Parse reset timedelta string
                         reset_fmt = "N/A"
+                        sec_left = None
                         if reset_time_str:
                             try:
                                 rdt = datetime.datetime.fromisoformat(reset_time_str.replace("Z", "+00:00"))
-                                sec_left = max(0, (rdt - now_utc).total_seconds())
+                                sec_left = max(0.0, (rdt - now_utc).total_seconds())
                                 days = int(sec_left // 86400)
                                 hours = int((sec_left % 86400) // 3600)
                                 mins = int((sec_left % 3600) // 60)
@@ -460,6 +520,7 @@ class GeminiProvider(BaseProvider):
                                 primary_pct = used_5h_pct
                                 raw_primary_val = f"{rem_5h_pct}% remaining"
                                 primary_reset = reset_fmt
+                                primary_reset_sec = sec_left
                                 classification["primary_pct"] = "authoritative"
                                 classification["primary_reset"] = "authoritative"
                                 is_live = True
@@ -471,6 +532,7 @@ class GeminiProvider(BaseProvider):
                                 secondary_pct = used_wk_pct
                                 raw_secondary_val = f"{rem_wk_pct}% remaining"
                                 secondary_reset = reset_fmt
+                                secondary_reset_sec = sec_left
                                 classification["secondary_pct"] = "authoritative"
                                 classification["secondary_reset"] = "authoritative"
                                 is_live = True
@@ -504,13 +566,18 @@ class GeminiProvider(BaseProvider):
             fetched_at=datetime.datetime.now(datetime.timezone.utc).isoformat() if is_live else None,
             authority="AUTHORITATIVE" if is_live else "UNAVAILABLE",
             age_seconds=age_sec,
+            account_identity="Antigravity CLI" if is_live else "Not Configured",
+            auth_type="Google OAuth (agy)" if is_live else "Not Authenticated",
+            primary_reset_seconds=primary_reset_sec,
+            secondary_reset_seconds=secondary_reset_sec,
+            account_key="gemini:primary",
         )
 
 
-def get_provider(name: str) -> BaseProvider:
+def get_provider(name: str, dgx_host: str = "") -> BaseProvider:
     key = name.strip().lower()
     if key in ("claude", "claude-code"):
-        return ClaudeProvider()
+        return ClaudeProvider(dgx_host=dgx_host)
     elif key in ("codex", "openai", "chatgpt"):
         return CodexProvider()
     elif key in ("gemini", "antigravity"):

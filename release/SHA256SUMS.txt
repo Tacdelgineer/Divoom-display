@@ -1,2 +1,2 @@
-ef877b0d02b37e8b98da786c66179bb26d0a71d8da4c9cd5eaf730ad8f34059e  AI-Desk-Dashboard-v1.0.0-win64.zip
-5107ba854ae559d38e46fa174881e366a80162a0223b1b93e705f50c285a659f  AI Desk Dashboard.exe
+d9ad31193e1508c841bd284f651bf7d92a49ca5958e923eff1fb6af7d9b6e9b5  AI-Desk-Dashboard-v1.0.0-win64.zip
+c3c0d99683aa67ded7c41e3dc11ecbed415f72424702b195af4c9bbdbec776f0  AI Desk Dashboard.exe

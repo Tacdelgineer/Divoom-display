@@ -1019,9 +1019,9 @@ class DesktopDashboardApp:
 
     def _get_inspector_page_list(self) -> List[str]:
         active = self.config.get_active_pages()
-        # Hide unconfigured DGX Spark from the quick page selector
+        # Hide unconfigured remote GPU pages from the quick page selector
         if not (self.config.dgx_host or "").strip():
-            active = [p for p in active if p != "dgx_spark"]
+            active = [p for p in active if p not in ("dgx_spark", "dgx_queue")]
         return active
 
     def _format_page_mini_metric(self, page_id: str) -> str:
@@ -1030,12 +1030,16 @@ class DesktopDashboardApp:
             return "…"
         if pd.is_offline:
             return "Offline" if pd.badge != "NOT CONFIGURED" else "Unset"
-        if page_id in ("codex", "gemini"):
+        if page_id == "ai_capacity":
+            return f"{pd.badge} ready" if pd.badge else "Capacity"
+        if page_id in ("codex", "gemini", "claude"):
             pm = pd.primary_metric
             pct = pm.remaining_pct if (pm and pm.remaining_pct is not None) else (pm.pct if pm else None)
-            return f"{int(pct)}% left" if pct is not None else "N/A"
-        if page_id == "claude":
-            return "Auth OK" if (pd.extra_metrics and pd.extra_metrics[0].value != "Not Configured") else "N/A"
+            if pct is not None:
+                return f"{int(round(pct))}% left"
+            if page_id == "claude":
+                return "Auth OK" if (pd.extra_metrics and pd.extra_metrics[0].value != "Not Configured") else "N/A"
+            return "N/A"
         if page_id in ("btc", "eth", "sol", "doge", "pepe"):
             return pd.primary_metric.value if pd.primary_metric else "…"
         if page_id == "crypto":
@@ -1044,6 +1048,12 @@ class DesktopDashboardApp:
             return f"GPU {pd.primary_metric.value}" if pd.primary_metric else "…"
         if page_id == "dgx_spark":
             return f"GPU {pd.primary_metric.value}" if pd.primary_metric else "…"
+        if page_id == "dgx_queue":
+            st = pd.dgx_queue_data
+            if st and st.online:
+                g = f"{int(round(st.gpu_util_pct))}%" if st.gpu_util_pct is not None else "N/A"
+                return f"{g} · {st.queued_count}Q"
+            return pd.badge or "Queue"
         if page_id in ("stocks_market_cap", "stocks_volatile"):
             if pd.stocks_data:
                 top = pd.stocks_data[0]
@@ -2586,7 +2596,7 @@ class DesktopDashboardApp:
         ai_specs = [
             ("codex", "OpenAI Codex", P["green"]),
             ("gemini", "Google Gemini", P["accent"]),
-            ("claude", "Anthropic Claude", P["text_muted"]),
+            ("claude", "Anthropic Claude", "#F58C3C"),
         ]
 
         for idx, (pid, title, accent_c) in enumerate(ai_specs):
@@ -2599,11 +2609,14 @@ class DesktopDashboardApp:
 
             pd = self.state.get_page(pid)
             auth_t, auth_c = self._get_authority_meta(pd)
-            if pid == "claude":
-                auth_t, auth_c = "Diagnostics", P["text_secondary"]
-            body_y = self._draw_panel_box(cx1, cy1, cx2, cy2, title, auth_t, auth_c)
+            pm = pd.primary_metric if pd else None
+            sm = pd.secondary_metric if pd else None
+            p_pct = pm.remaining_pct if (pm and pm.remaining_pct is not None) else (pm.pct if pm else None)
+            s_pct = sm.remaining_pct if (sm and sm.remaining_pct is not None) else (sm.pct if sm else None)
 
-            if pid == "claude":
+            if pid == "claude" and p_pct is None and s_pct is None:
+                auth_t, auth_c = "Diagnostics", P["amber_text"]
+                body_y = self._draw_panel_box(cx1, cy1, cx2, cy2, title, auth_t, auth_c)
                 acc = pd.extra_metrics[0].value if (pd and pd.extra_metrics) else "Not configured"
                 plan = pd.extra_metrics[1].value if (pd and pd.extra_metrics and len(pd.extra_metrics) > 1) else "N/A"
                 auth_m = pd.extra_metrics[2].value if (pd and pd.extra_metrics and len(pd.extra_metrics) > 2) else "N/A"
@@ -2611,34 +2624,30 @@ class DesktopDashboardApp:
                     ("Account", acc),
                     ("Plan", plan),
                     ("Auth", auth_m),
-                    ("Quota %", "Unavailable (no CLI API)"),
+                    ("Quota %", "Unavailable (Sign in)"),
                 ]
                 fy = body_y + ui_scale.s(16)
                 for fk, fv in fields:
                     self.canvas.create_text(cx1 + ui_scale.s(14), fy, text=fk, font=ui_scale.f_meta, fill=P["text_muted"], anchor="w")
-                    self.canvas.create_text(cx2 - ui_scale.s(14), fy, text=fv[:26], font=ui_scale.f_mono_meta, fill=P["text_primary"] if fk != "Quota %" else P["text_muted"], anchor="e")
+                    self.canvas.create_text(cx2 - ui_scale.s(14), fy, text=fv[:26], font=ui_scale.f_mono_meta, fill=P["text_primary"] if fk != "Quota %" else P["amber_text"], anchor="e")
                     fy += ui_scale.s(24)
 
-                # Diagnostics link button
                 bx1, by1, bx2, by2 = cx1 + ui_scale.s(14), cy2 - ui_scale.s(36), cx2 - ui_scale.s(14), cy2 - ui_scale.s(12)
                 self.canvas.create_rectangle(bx1, by1, bx2, by2, fill=P["bg_btn"], outline=P["border"])
-                self.canvas.create_text((bx1 + bx2) // 2, (by1 + by2) // 2, text="Open Claude Profile Diagnostics", font=ui_scale.f_meta, fill=P["accent_soft"])
-                self._register_click("claude_diag_btn", (bx1, by1, bx2, by2), lambda: ClaudeAccountsDialog(self.root, self.config))
+                self.canvas.create_text((bx1 + bx2) // 2, (by1 + by2) // 2, text="Open Account Diagnostics & Sign In", font=ui_scale.f_meta, fill=P["accent_soft"])
+                self._register_click("claude_diag_btn", (bx1, by1, bx2, by2), self._open_ai_accounts_dialog)
             else:
-                pm = pd.primary_metric if pd else None
-                sm = pd.secondary_metric if pd else None
-                p_pct = pm.remaining_pct if (pm and pm.remaining_pct is not None) else (pm.pct if pm else None)
-                s_pct = sm.remaining_pct if (sm and sm.remaining_pct is not None) else (sm.pct if sm else None)
+                body_y = self._draw_panel_box(cx1, cy1, cx2, cy2, title, auth_t, auth_c)
                 p_lbl = pm.label if pm else "Primary Window"
                 s_lbl = sm.label if sm else "Secondary Window"
 
                 self.canvas.create_text(cx1 + ui_scale.s(14), body_y + ui_scale.s(18), text=p_lbl.title(), font=ui_scale.f_meta, fill=P["text_secondary"], anchor="w")
-                self.canvas.create_text(cx2 - ui_scale.s(14), body_y + ui_scale.s(18), text=f"{int(p_pct)}% left" if p_pct is not None else "N/A", font=ui_scale.f_secondary_metric, fill=P["green_text"] if p_pct is not None else P["text_muted"], anchor="e")
+                self.canvas.create_text(cx2 - ui_scale.s(14), body_y + ui_scale.s(18), text=f"{int(round(p_pct))}% left" if p_pct is not None else "N/A", font=ui_scale.f_secondary_metric, fill=P["green_text"] if p_pct is not None else P["text_muted"], anchor="e")
                 self._draw_progress_bar(cx1 + ui_scale.s(14), body_y + ui_scale.s(30), card_w - ui_scale.s(28), ui_scale.s(6), p_pct, accent_c)
                 self.canvas.create_text(cx1 + ui_scale.s(14), body_y + ui_scale.s(46), text=(pm.reset or "Reset N/A") if pm else "Syncing…", font=ui_scale.f_mono_meta, fill=P["text_muted"], anchor="w")
 
                 self.canvas.create_text(cx1 + ui_scale.s(14), body_y + ui_scale.s(76), text=s_lbl.title(), font=ui_scale.f_meta, fill=P["text_secondary"], anchor="w")
-                self.canvas.create_text(cx2 - ui_scale.s(14), body_y + ui_scale.s(76), text=f"{int(s_pct)}% left" if s_pct is not None else "N/A", font=ui_scale.f_secondary_metric, fill=P["text_primary"] if s_pct is not None else P["text_muted"], anchor="e")
+                self.canvas.create_text(cx2 - ui_scale.s(14), body_y + ui_scale.s(76), text=f"{int(round(s_pct))}% left" if s_pct is not None else "N/A", font=ui_scale.f_secondary_metric, fill=P["text_primary"] if s_pct is not None else P["text_muted"], anchor="e")
                 self._draw_progress_bar(cx1 + ui_scale.s(14), body_y + ui_scale.s(88), card_w - ui_scale.s(28), ui_scale.s(6), s_pct, accent_c)
                 self.canvas.create_text(cx1 + ui_scale.s(14), body_y + ui_scale.s(104), text=(sm.reset or "Reset N/A") if sm else "", font=ui_scale.f_mono_meta, fill=P["text_muted"], anchor="w")
 
@@ -2648,6 +2657,9 @@ class DesktopDashboardApp:
 
         rows = (len(ai_specs) + cols - 1) // cols
         y += rows * card_h + (rows - 1) * gap + gap
+
+        # Consolidated Unified AI Capacity Account Table
+        y = self._draw_unified_ai_capacity_table(pad, y, avail_w) + gap
 
         # Local AI Agent Activity Panel
         act_pd = self.state.get_page("ai_activity")
@@ -2670,6 +2682,133 @@ class DesktopDashboardApp:
                 self.canvas.create_text(pad + avail_w - ui_scale.s(14), ry + row_h // 2, text=st_str, font=ui_scale.f_mono_meta, fill=P["green_text"] if wk else P["text_muted"], anchor="e")
                 ry += row_h
         return y + panel_h
+
+    def _open_ai_accounts_dialog(self):
+        def _on_changed():
+            if hasattr(self, "data_engine") and self.data_engine:
+                self.data_engine._last_collected.pop("claude", None)
+                self.data_engine._last_collected.pop("ai_capacity", None)
+            self._render_gui(force=True)
+        ClaudeAccountsDialog(self.root, self.config, on_profiles_changed=_on_changed)
+
+    def _toggle_minitoo_account(self, account_key: str):
+        hidden = list(getattr(self.config, "ai_capacity_hidden_accounts", []) or [])
+        if account_key in hidden:
+            hidden.remove(account_key)
+        else:
+            hidden.append(account_key)
+        self.config.ai_capacity_hidden_accounts = hidden
+        self.config.save()
+        if hasattr(self, "data_engine") and self.data_engine:
+            self.data_engine._last_collected.pop("ai_capacity", None)
+        self._render_gui(force=True)
+
+    def _draw_unified_ai_capacity_table(self, x1: int, y1: int, width: int) -> int:
+        """Consolidated Unified AI Capacity table on the AI Usage desktop page."""
+        x2 = x1 + width
+        cap_pd = self.state.get_page("ai_capacity")
+        accounts = (cap_pd.unified_accounts or []) if cap_pd else []
+
+        hdr_h = ui_scale.s(26)
+        row_h = ui_scale.s(40)
+        foot_h = ui_scale.s(36)
+        panel_h = ui_scale.s(34) + hdr_h + max(1, len(accounts)) * row_h + foot_h
+
+        badge_t = f"{cap_pd.badge} available · {cap_pd.footer_left}" if cap_pd else "Syncing…"
+        badge_c = P["green_text"] if (cap_pd and cap_pd.badge_color == "green") else P["text_muted"]
+        body_y = self._draw_panel_box(x1, y1, x2, y1 + panel_h, "Unified AI Capacity (Deduplicated Accounts)", badge_t, badge_c)
+
+        # Column positions (proportional to width)
+        c_prov = x1 + ui_scale.s(14)
+        c_plan = x1 + int(width * 0.25)
+        c_5h = x1 + int(width * 0.45)
+        c_wk = x1 + int(width * 0.62)
+        c_fresh = x1 + int(width * 0.78)
+        c_mini = x2 - ui_scale.s(14)
+
+        # Column Header Row
+        self.canvas.create_rectangle(x1 + 1, body_y, x2 - 1, body_y + hdr_h, fill=P["bg_topbar"], outline="")
+        hy = body_y + hdr_h // 2
+        self.canvas.create_text(c_prov, hy, text="PROVIDER / ACCOUNT", font=ui_scale.f_badge, fill=P["text_muted"], anchor="w")
+        self.canvas.create_text(c_plan, hy, text="ACTIVE · PLAN", font=ui_scale.f_badge, fill=P["text_muted"], anchor="w")
+        self.canvas.create_text(c_5h, hy, text="5H LEFT · RESET", font=ui_scale.f_badge, fill=P["text_muted"], anchor="w")
+        self.canvas.create_text(c_wk, hy, text="WEEKLY · RESET", font=ui_scale.f_badge, fill=P["text_muted"], anchor="w")
+        self.canvas.create_text(c_fresh, hy, text="FRESHNESS · AUTH", font=ui_scale.f_badge, fill=P["text_muted"], anchor="w")
+        self.canvas.create_text(c_mini, hy, text="MINITOO", font=ui_scale.f_badge, fill=P["text_muted"], anchor="e")
+
+        ry = body_y + hdr_h
+        if not accounts:
+            self.canvas.create_text(c_prov, ry + row_h // 2, text="Collecting authorized accounts…", font=ui_scale.f_body, fill=P["text_muted"], anchor="w")
+            ry += row_h
+        else:
+            for idx, acc in enumerate(accounts):
+                rkey = f"aicap_row_{idx}"
+                if idx > 0:
+                    self.canvas.create_line(x1 + 1, ry, x2 - 1, ry, fill=P["border_subtle"])
+                if self.hovered_key == rkey:
+                    self.canvas.create_rectangle(x1 + 1, ry, x2 - 1, ry + row_h, fill=P["bg_hover"], outline="")
+
+                mid = ry + row_h // 2
+                # Provider & Nickname + masked id
+                prov_col = P["green_text"] if acc.provider == "CODEX" else (P["accent_soft"] if acc.provider == "GEMINI" else "#F58C3C")
+                self.canvas.create_text(c_prov, ry + ui_scale.s(13), text=f"{acc.nickname}", font=ui_scale.f_body_bold, fill=prov_col, anchor="w")
+                self.canvas.create_text(c_prov, ry + ui_scale.s(28), text=f"{acc.provider} · {acc.account_identity_masked[:20]}", font=ui_scale.f_meta, fill=P["text_muted"], anchor="w")
+
+                # Active + Plan
+                act_tag = "● ACTIVE" if acc.is_active else "○ PROFILE"
+                self.canvas.create_text(c_plan, ry + ui_scale.s(13), text=acc.plan[:18], font=ui_scale.f_body, fill=P["text_primary"], anchor="w")
+                self.canvas.create_text(c_plan, ry + ui_scale.s(28), text=f"{act_tag}" + (f" ({acc.source_host})" if acc.source_host != "local" else ""), font=ui_scale.f_meta, fill=P["green_text"] if acc.is_active else P["text_muted"], anchor="w")
+
+                # 5H remaining + reset
+                if acc.five_hour_remaining_pct is not None:
+                    p5 = int(round(acc.five_hour_remaining_pct))
+                    c5 = P["red_text"] if p5 < 15 else (P["amber_text"] if p5 < 30 else P["green_text"])
+                    s5 = f"{p5}% left"
+                else:
+                    s5, c5 = "N/A", P["text_muted"]
+                self.canvas.create_text(c_5h, ry + ui_scale.s(13), text=s5, font=ui_scale.f_mono_body, fill=c5, anchor="w")
+                self.canvas.create_text(c_5h, ry + ui_scale.s(28), text=f"Reset {acc.five_hour_reset or '--:--'}", font=ui_scale.f_mono_meta, fill=P["text_muted"], anchor="w")
+
+                # Weekly remaining + reset
+                if acc.weekly_remaining_pct is not None:
+                    pw = int(round(acc.weekly_remaining_pct))
+                    cw = P["red_text"] if pw < 15 else (P["amber_text"] if pw < 30 else P["accent_soft"])
+                    sw = f"{pw}% left"
+                else:
+                    sw, cw = "N/A", P["text_muted"]
+                self.canvas.create_text(c_wk, ry + ui_scale.s(13), text=sw, font=ui_scale.f_mono_body, fill=cw, anchor="w")
+                self.canvas.create_text(c_wk, ry + ui_scale.s(28), text=f"Reset {acc.weekly_reset or '--:--'}", font=ui_scale.f_mono_meta, fill=P["text_muted"], anchor="w")
+
+                # Freshness & Auth status
+                st_c = P["green_text"] if acc.freshness == "LIVE" else (P["amber_text"] if acc.auth_status in ("AUTH EXPIRED", "ENV OVERRIDE") else P["text_muted"])
+                self.canvas.create_text(c_fresh, ry + ui_scale.s(13), text=acc.freshness, font=ui_scale.f_mono_meta, fill=st_c, anchor="w")
+                self.canvas.create_text(c_fresh, ry + ui_scale.s(28), text=acc.auth_status[:16], font=ui_scale.f_meta, fill=st_c, anchor="w")
+
+                # MiniToo selection toggle pill
+                sel = acc.selected_for_minitoo
+                pill_txt = "✓ ON" if sel else "OFF"
+                pill_c = P["green_text"] if sel else P["text_muted"]
+                self.canvas.create_text(c_mini, mid, text=pill_txt, font=ui_scale.f_mono_meta, fill=pill_c, anchor="e")
+                self._register_click(rkey, (x1 + 4, ry, x2 - 4, ry + row_h), lambda k=acc.account_key: self._toggle_minitoo_account(k))
+                ry += row_h
+
+        # Footer action bar inside table
+        self.canvas.create_line(x1 + 1, ry, x2 - 1, ry, fill=P["border_subtle"])
+        by1, by2 = ry + ui_scale.s(6), ry + foot_h - ui_scale.s(6)
+        bx = x1 + ui_scale.s(14)
+
+        b1_w = ui_scale.s(138)
+        self.canvas.create_rectangle(bx, by1, bx + b1_w, by2, fill=P["accent_btn"], outline=P["accent"])
+        self.canvas.create_text(bx + b1_w // 2, (by1 + by2) // 2, text="+ Add / Manage Account", font=ui_scale.f_meta, fill="#FFFFFF")
+        self._register_click("aicap_add_acct", (bx, by1, bx + b1_w, by2), self._open_ai_accounts_dialog)
+
+        bx2 = bx + b1_w + ui_scale.s(8)
+        b2_w = ui_scale.s(154)
+        self.canvas.create_rectangle(bx2, by1, bx2 + b2_w, by2, fill=P["bg_btn"], outline=P["border"])
+        self.canvas.create_text(bx2 + b2_w // 2, (by1 + by2) // 2, text="Show AI Capacity on MiniToo", font=ui_scale.f_meta, fill=P["accent_soft"])
+        self._register_click("aicap_send_mini", (bx2, by1, bx2 + b2_w, by2), lambda: self._send_page_to_minitoo("ai_capacity"))
+
+        return y1 + panel_h
 
     # ==========================================================================
     # VIEW 3: DEDICATED MARKETS PAGE
@@ -2765,6 +2904,34 @@ class DesktopDashboardApp:
             self._register_click("sys_dgx", (rx1, ry1, rx2, ry1 + card_h), lambda: self._send_page_to_minitoo("dgx_spark"))
 
         y = (ry1 + card_h) + gap
+
+        # 2b. Optional DGX Compute Queue Panel (only shown when remote compute node is configured)
+        if dgx_host:
+            q_pd = self.state.get_page("dgx_queue")
+            q_st = q_pd.dgx_queue_data if q_pd else None
+            q_h = ui_scale.s(126)
+            q_badge = ("Online" if (q_st and q_st.online) else "Offline") if q_pd else "Syncing…"
+            q_bc = P["green_text"] if q_badge == "Online" else P["amber_text"]
+            qb_y = self._draw_panel_box(pad, y, pad + avail_w, y + q_h, f"DGX Compute Queue · {dgx_host}", q_badge, q_bc)
+            if q_st and q_st.online:
+                g_txt = f"{int(round(q_st.gpu_util_pct))}%" if q_st.gpu_util_pct is not None else "N/A"
+                t_txt = f"{q_st.gpu_temp_c}°C" if q_st.gpu_temp_c is not None else "N/A"
+                m_txt = f"{int(round(q_st.mem_util_pct))}% MEM" if q_st.mem_util_pct is not None else "MEM N/A"
+                run_txt = q_st.running_job_label or "IDLE"
+                prog_txt = f"{int(round(q_st.running_job_progress_pct))}%" if q_st.running_job_progress_pct is not None else ("ACTIVE" if q_st.running_job_label else "—")
+                q_txt = f"{q_st.queued_count} {'job' if q_st.queued_count == 1 else 'jobs'}"
+                nxt_txt = q_st.next_queued_label or "None"
+
+                self.canvas.create_text(pad + ui_scale.s(14), qb_y + ui_scale.s(20), text=f"GPU {g_txt} · {t_txt} · {m_txt}", font=ui_scale.f_secondary_metric, fill=P["green_text"], anchor="w")
+                self.canvas.create_text(pad + avail_w - ui_scale.s(14), qb_y + ui_scale.s(20), text=f"Queue: {q_txt} · Next: {nxt_txt[:22]}", font=ui_scale.f_mono_body, fill=P["amber_text"] if q_st.queued_count > 0 else P["text_secondary"], anchor="e")
+
+                self.canvas.create_text(pad + ui_scale.s(14), qb_y + ui_scale.s(50), text=f"Running: {run_txt}", font=ui_scale.f_body_bold, fill=P["text_primary"], anchor="w")
+                self.canvas.create_text(pad + avail_w - ui_scale.s(14), qb_y + ui_scale.s(50), text=prog_txt, font=ui_scale.f_mono_body, fill=P["green_text"] if q_st.running_job_label else P["text_muted"], anchor="e")
+                self._draw_progress_bar(pad + ui_scale.s(14), qb_y + ui_scale.s(68), avail_w - ui_scale.s(28), ui_scale.s(6), q_st.running_job_progress_pct if q_st.running_job_progress_pct is not None else (0.0 if not q_st.running_job_label else None), P["green"])
+            else:
+                self.canvas.create_text(pad + ui_scale.s(14), qb_y + ui_scale.s(36), text=f"Waiting for dgx-queue telemetry from ssh://{dgx_host}…", font=ui_scale.f_body, fill=P["text_muted"], anchor="w")
+            self._register_click("sys_dgx_queue", (pad, y, pad + avail_w, y + q_h), lambda: self._send_page_to_minitoo("dgx_queue"))
+            y += q_h + gap
 
         # 3. Services & Git Workspace Bottom Row
         srv_pd = self.state.get_page("services")

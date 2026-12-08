@@ -995,36 +995,40 @@ class DevicePanelDialog(tk.Toplevel):
 # ==============================================================================
 class ClaudeAccountsDialog(tk.Toplevel):
     """
-    Diagnostics and account management modal for Claude Code profiles.
-    Exposes active account, authentication type, plan, environment variables,
-    and instructions for configuring isolated secondary profiles safely.
+    Multi-account AI profile manager & diagnostics modal.
+    - Fixes clipped Secondary Account Setup via scrollable viewport.
+    - Discovers existing isolated Claude/Codex profiles.
+    - Provides interactive Add Account + Native CLI Login + Windows Credential Isolation check.
+    - Exposes active account, plan, auth status, and environment variable precedence.
     """
 
-    def __init__(self, parent: tk.Tk, config: DashboardConfig):
+    def __init__(self, parent: tk.Tk, config: DashboardConfig, on_profiles_changed: Optional[Callable[[], None]] = None):
         super().__init__(parent)
         self.config = config
+        self.on_profiles_changed = on_profiles_changed
 
-        self.title("Claude Account Diagnostics & Profiles")
-        self.geometry("520x560")
-        self.resizable(False, False)
+        self.title("AI Account Diagnostics & Isolated Profiles")
+        self.geometry("640x680")
+        self.minsize(560, 520)
+        self.resizable(True, True)
         self.configure(bg=C_BG)
         self.transient(parent)
         self.grab_set()
 
         self.update_idletasks()
-        px = parent.winfo_x() + (parent.winfo_width() - 520) // 2
-        py = parent.winfo_y() + (parent.winfo_height() - 560) // 2
-        self.geometry(f"+{max(40, px)}+{max(30, py)}")
+        px = parent.winfo_x() + max(0, (parent.winfo_width() - 640) // 2)
+        py = parent.winfo_y() + max(0, (parent.winfo_height() - 680) // 2)
+        self.geometry(f"+{max(40, px)}+{max(24, py)}")
 
         self._build_ui()
 
     def _build_ui(self):
         h_frame = tk.Frame(self, bg=C_BG)
-        h_frame.pack(fill="x", padx=16, pady=(16, 8))
+        h_frame.pack(fill="x", padx=16, pady=(14, 6))
 
         tk.Label(
             h_frame,
-            text="CLAUDE ACCOUNT DIAGNOSTICS",
+            text="AI ACCOUNT DIAGNOSTICS & PROFILES",
             font=("Consolas", 12, "bold"),
             fg=C_CORAL,
             bg=C_BG,
@@ -1032,16 +1036,87 @@ class ClaudeAccountsDialog(tk.Toplevel):
 
         tk.Label(
             h_frame,
-            text="AUTH ISOLATION & ENVIRONMENT VARIABLE PRECEDENCE",
+            text="ISOLATED NATIVE AUTH · CREDENTIAL ISOLATION · ENV PRECEDENCE",
             font=("Consolas", 8),
             fg=C_TEXT_DIM,
             bg=C_BG,
         ).pack(anchor="w", pady=(2, 0))
 
-        container = tk.Frame(self, bg=C_BG)
-        container.pack(fill="both", expand=True, padx=16)
+        # Scrollable main body so no section is ever clipped at any DPI
+        body_outer = tk.Frame(self, bg=C_BG)
+        body_outer.pack(fill="both", expand=True, padx=16, pady=(4, 4))
 
-        # 1. Active Account Box
+        self._scroll_canvas = tk.Canvas(body_outer, bg=C_BG, highlightthickness=0, bd=0)
+        scrollbar = tk.Scrollbar(body_outer, orient="vertical", command=self._scroll_canvas.yview)
+        self._scroll_frame = tk.Frame(self._scroll_canvas, bg=C_BG)
+
+        self._scroll_frame.bind(
+            "<Configure>",
+            lambda e: self._scroll_canvas.configure(scrollregion=self._scroll_canvas.bbox("all")),
+        )
+        self._win_id = self._scroll_canvas.create_window((0, 0), window=self._scroll_frame, anchor="nw")
+        self._scroll_canvas.bind(
+            "<Configure>",
+            lambda e: self._scroll_canvas.itemconfigure(self._win_id, width=e.width),
+        )
+        self._scroll_canvas.configure(yscrollcommand=scrollbar.set)
+
+        self._scroll_canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        def _on_wheel(event):
+            if self._scroll_canvas.winfo_exists():
+                self._scroll_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        self._scroll_canvas.bind_all("<MouseWheel>", _on_wheel)
+        self.bind("<Destroy>", lambda _e: self._scroll_canvas.unbind_all("<MouseWheel>"))
+
+        self._populate_body()
+
+        # Footer buttons
+        foot = tk.Frame(self, bg=C_BG)
+        foot.pack(fill="x", padx=16, pady=(6, 14))
+        tk.Button(
+            foot,
+            text="[ REFRESH ]",
+            font=("Consolas", 9, "bold"),
+            bg="#161F2E",
+            fg=C_CYAN,
+            bd=1,
+            relief="solid",
+            cursor="hand2",
+            pady=6,
+            padx=12,
+            command=self._refresh_dialog,
+        ).pack(side="left", padx=(0, 8))
+        tk.Button(
+            foot,
+            text="[ CLOSE ]",
+            font=("Consolas", 9, "bold"),
+            bg="#161F2E",
+            fg=C_TEXT_WHITE,
+            bd=1,
+            relief="solid",
+            cursor="hand2",
+            pady=6,
+            command=self.destroy,
+        ).pack(side="right", fill="x", expand=True)
+
+    def _refresh_dialog(self):
+        for w in self._scroll_frame.winfo_children():
+            w.destroy()
+        self._populate_body()
+        if self.on_profiles_changed:
+            try:
+                self.on_profiles_changed()
+            except Exception:
+                pass
+
+    def _populate_body(self):
+        container = self._scroll_frame
+        dgx_host = (getattr(self.config, "dgx_host", "") or "").strip()
+
+        # 1. Active Claude Account Box
         sec1 = tk.LabelFrame(
             container,
             text=" ACTIVE CLAUDE PROFILE ",
@@ -1056,25 +1131,210 @@ class ClaudeAccountsDialog(tk.Toplevel):
         )
         sec1.pack(fill="x", pady=6)
 
-        raw = claude_usage.read_claude_usage()
-        prof = raw.get("account_profile")
+        raw = claude_usage.read_claude_usage(dgx_host=dgx_host)
+        fh_rem = raw.get("five_hour_remaining_pct")
+        wk_rem = raw.get("week_remaining_pct")
+        fh_str = f"{int(round(fh_rem))}% LEFT (Reset {raw.get('five_hour_reset_str', 'N/A')})" if fh_rem is not None else "N/A (Run 'claude auth login')"
+        wk_str = f"{int(round(wk_rem))}% LEFT (Reset {raw.get('week_reset_str', 'N/A')})" if wk_rem is not None else "N/A"
 
         fields = [
             ("ACCOUNT:", raw.get("masked_account", "Not Configured"), C_TEXT_WHITE),
             ("PLAN:", raw.get("plan_tier", "Claude Pro"), C_CORAL),
             ("AUTH TYPE:", raw.get("auth_type", "Subscription (OAuth)"), C_CYAN),
-            ("5H QUOTA:", f"{raw.get('five_hour_remaining_pct')}% LEFT" if raw.get('five_hour_remaining_pct') is not None else "N/A", C_GREEN),
-            ("WEEK QUOTA:", f"{raw.get('week_remaining_pct')}% LEFT" if raw.get('week_remaining_pct') is not None else "N/A", C_GREEN),
-            ("AUTHORITY:", raw.get("authority", "UNAVAILABLE"), C_AMBER if raw.get("is_stale") else C_GREEN),
+            ("5H QUOTA:", fh_str, C_GREEN if fh_rem is not None else C_AMBER),
+            ("WEEK QUOTA:", wk_str, C_GREEN if wk_rem is not None else C_TEXT_MUTED),
+            ("SOURCE:", raw.get("source_description", "~/.claude.json"), C_TEXT_MUTED),
+            ("AUTHORITY:", raw.get("authority", "UNAVAILABLE"), C_GREEN if raw.get("is_live") else (C_AMBER if raw.get("is_stale") else C_TEXT_MUTED)),
         ]
 
         for label, val, color in fields:
             row = tk.Frame(sec1, bg=C_PANEL_BG)
-            row.pack(fill="x", pady=2)
+            row.pack(fill="x", pady=1)
             tk.Label(row, text=label, font=("Consolas", 8, "bold"), fg=C_TEXT_MUTED, bg=C_PANEL_BG, width=12, anchor="w").pack(side="left")
-            tk.Label(row, text=val, font=("Consolas", 8, "bold"), fg=color, bg=C_PANEL_BG, anchor="w").pack(side="left")
+            tk.Label(row, text=str(val), font=("Consolas", 8, "bold"), fg=color, bg=C_PANEL_BG, anchor="w").pack(side="left", fill="x", expand=True)
 
-        # 2. Environment Variables & Precedence
+        # Quick Re-authenticate Primary button
+        reauth_row = tk.Frame(sec1, bg=C_PANEL_BG)
+        reauth_row.pack(fill="x", pady=(6, 2))
+        tk.Button(
+            reauth_row,
+            text="[ Sign In / Refresh Primary Claude ]",
+            font=("Consolas", 8, "bold"),
+            bg="#161F2E",
+            fg=C_CYAN,
+            bd=1,
+            relief="solid",
+            cursor="hand2",
+            padx=8,
+            pady=3,
+            command=lambda: self._do_native_login("claude", os.path.expanduser("~/.claude")),
+        ).pack(side="left")
+
+        # 2. Configured & Discovered Isolated Profiles
+        sec_prof = tk.LabelFrame(
+            container,
+            text=" CONFIGURED ISOLATED PROFILES ",
+            font=("Consolas", 8, "bold"),
+            fg=C_TEXT_MUTED,
+            bg=C_PANEL_BG,
+            highlightbackground=C_BORDER,
+            highlightthickness=1,
+            bd=0,
+            padx=10,
+            pady=6,
+        )
+        sec_prof.pack(fill="x", pady=6)
+
+        for idx, p_cfg in enumerate(self.config.claude_profiles):
+            cdir = p_cfg.get("config_dir", "")
+            lbl = p_cfg.get("user_label", f"Claude {idx + 1}")
+            prof = claude_usage.read_claude_account_profile(config_dir=cdir, user_label=lbl, profile_id=p_cfg.get("id", f"c{idx}"), is_active=(idx == 0))
+            iso = claude_usage.verify_profile_isolation(cdir, "claude") if idx > 0 else {"isolated": True, "reason": "Primary profile"}
+
+            pr = tk.Frame(sec_prof, bg=C_PANEL_BG)
+            pr.pack(fill="x", pady=2)
+            st_c = C_GREEN if prof.usage_available else (C_AMBER if prof.status_text == "AUTH EXPIRED" else C_TEXT_MUTED)
+            q_txt = f"{int(round(prof.five_hour_remaining_pct))}% 5H" if prof.five_hour_remaining_pct is not None else prof.status_text
+            iso_tag = " [PRIMARY]" if idx == 0 else (" [ISOLATED]" if iso.get("isolated") else " [CHECK DIR]")
+            tk.Label(
+                pr,
+                text=f"CLAUDE · {lbl}{iso_tag}",
+                font=("Consolas", 8, "bold"),
+                fg=C_TEXT_WHITE,
+                bg=C_PANEL_BG,
+                anchor="w",
+            ).pack(side="left")
+            tk.Label(
+                pr,
+                text=f"{prof.account_identity_masked} · {q_txt}",
+                font=("Consolas", 8),
+                fg=st_c,
+                bg=C_PANEL_BG,
+                anchor="e",
+            ).pack(side="right")
+
+        for idx, p_cfg in enumerate(getattr(self.config, "codex_profiles", []) or []):
+            cdir = p_cfg.get("config_dir", "")
+            lbl = p_cfg.get("user_label", f"Codex {idx + 1}")
+            has_auth = os.path.exists(os.path.join(os.path.expanduser(cdir), "auth.json"))
+            pr = tk.Frame(sec_prof, bg=C_PANEL_BG)
+            pr.pack(fill="x", pady=2)
+            tk.Label(
+                pr,
+                text=f"CODEX  · {lbl} {'[PRIMARY]' if idx == 0 else '[ISOLATED]'}",
+                font=("Consolas", 8, "bold"),
+                fg=C_TEXT_WHITE,
+                bg=C_PANEL_BG,
+                anchor="w",
+            ).pack(side="left")
+            tk.Label(
+                pr,
+                text="AUTHENTICATED" if has_auth else "NOT CONFIGURED",
+                font=("Consolas", 8),
+                fg=C_GREEN if has_auth else C_TEXT_MUTED,
+                bg=C_PANEL_BG,
+                anchor="e",
+            ).pack(side="right")
+
+        # 3. Interactive Add Account Workflow (Isolated Native Auth)
+        sec_add = tk.LabelFrame(
+            container,
+            text=" ADD ISOLATED ACCOUNT (NATIVE AUTH) ",
+            font=("Consolas", 8, "bold"),
+            fg=C_CYAN,
+            bg=C_PANEL_BG,
+            highlightbackground=C_BORDER,
+            highlightthickness=1,
+            bd=0,
+            padx=10,
+            pady=8,
+        )
+        sec_add.pack(fill="x", pady=6)
+
+        self._add_provider_var = tk.StringVar(value="claude")
+        self._add_label_var = tk.StringVar(value="Claude 2")
+        self._add_dir_var = tk.StringVar(value=os.path.expanduser("~/.claude-secondary"))
+        self._add_status_var = tk.StringVar(value="Isolated directory keeps primary session untouched. Never auto-switches accounts.")
+
+        def _on_prov_change(*_a):
+            p = self._add_provider_var.get()
+            if p == "claude":
+                self._add_label_var.set("Claude 2")
+                self._add_dir_var.set(os.path.expanduser("~/.claude-secondary"))
+            else:
+                self._add_label_var.set("Codex 2")
+                self._add_dir_var.set(os.path.expanduser("~/.codex-secondary"))
+
+        r_p = tk.Frame(sec_add, bg=C_PANEL_BG)
+        r_p.pack(fill="x", pady=2)
+        tk.Label(r_p, text="PROVIDER:", font=("Consolas", 8, "bold"), fg=C_TEXT_MUTED, bg=C_PANEL_BG, width=12, anchor="w").pack(side="left")
+        for pv, pl in (("claude", "Claude Code (CLAUDE_CONFIG_DIR)"), ("codex", "Codex CLI (CODEX_HOME)")):
+            tk.Radiobutton(
+                r_p,
+                text=pl,
+                variable=self._add_provider_var,
+                value=pv,
+                command=_on_prov_change,
+                font=("Consolas", 8),
+                fg=C_TEXT_WHITE,
+                bg=C_PANEL_BG,
+                selectcolor="#161F2E",
+                activebackground=C_PANEL_BG,
+                activeforeground=C_CYAN,
+            ).pack(side="left", padx=(0, 8))
+
+        r_l = tk.Frame(sec_add, bg=C_PANEL_BG)
+        r_l.pack(fill="x", pady=2)
+        tk.Label(r_l, text="NICKNAME:", font=("Consolas", 8, "bold"), fg=C_TEXT_MUTED, bg=C_PANEL_BG, width=12, anchor="w").pack(side="left")
+        tk.Entry(r_l, textvariable=self._add_label_var, font=("Consolas", 8), bg="#0B111C", fg=C_TEXT_WHITE, insertbackground=C_CYAN, relief="solid", bd=1).pack(side="left", fill="x", expand=True)
+
+        r_d = tk.Frame(sec_add, bg=C_PANEL_BG)
+        r_d.pack(fill="x", pady=2)
+        tk.Label(r_d, text="CONFIG DIR:", font=("Consolas", 8, "bold"), fg=C_TEXT_MUTED, bg=C_PANEL_BG, width=12, anchor="w").pack(side="left")
+        tk.Entry(r_d, textvariable=self._add_dir_var, font=("Consolas", 8), bg="#0B111C", fg=C_TEXT_WHITE, insertbackground=C_CYAN, relief="solid", bd=1).pack(side="left", fill="x", expand=True)
+
+        r_btn = tk.Frame(sec_add, bg=C_PANEL_BG)
+        r_btn.pack(fill="x", pady=(6, 4))
+        tk.Button(
+            r_btn,
+            text="[ Verify Isolation ]",
+            font=("Consolas", 8, "bold"),
+            bg="#161F2E",
+            fg=C_TEXT_WHITE,
+            bd=1,
+            relief="solid",
+            cursor="hand2",
+            padx=8,
+            pady=3,
+            command=self._do_verify_isolation,
+        ).pack(side="left", padx=(0, 8))
+        tk.Button(
+            r_btn,
+            text="[ Add Profile & Launch Native Sign-In ]",
+            font=("Consolas", 8, "bold"),
+            bg="#16324A",
+            fg=C_GREEN,
+            bd=1,
+            relief="solid",
+            cursor="hand2",
+            padx=10,
+            pady=3,
+            command=self._do_add_and_login,
+        ).pack(side="left")
+
+        self._lbl_add_status = tk.Label(
+            sec_add,
+            textvariable=self._add_status_var,
+            font=("Consolas", 7),
+            fg=C_TEXT_MUTED,
+            bg=C_PANEL_BG,
+            wraplength=560,
+            justify="left",
+            anchor="w",
+        )
+        self._lbl_add_status.pack(fill="x", pady=(2, 0))
+
+        # 4. Environment Variables & Precedence
         sec2 = tk.LabelFrame(
             container,
             text=" ENVIRONMENT VARIABLES & OVERRIDES ",
@@ -1104,10 +1364,10 @@ class ClaudeAccountsDialog(tk.Toplevel):
         tk.Label(prec_row, text="PRECEDENCE:", font=("Consolas", 7, "bold"), fg=C_CYAN, bg=C_PANEL_BG, width=14, anchor="w").pack(side="left")
         tk.Label(prec_row, text=diag.get("precedence", "LOCAL_SUBSCRIPTION"), font=("Consolas", 7), fg=C_TEXT_WHITE, bg=C_PANEL_BG).pack(side="left")
 
-        # 3. Multi-Account Isolation Instructions
+        # 5. Secondary Account Setup Reference (unclipped, wrapped cleanly)
         sec3 = tk.LabelFrame(
             container,
-            text=" SECONDARY ACCOUNT SETUP ",
+            text=" SECONDARY ACCOUNT SETUP (MANUAL POWERSHELL) ",
             font=("Consolas", 8, "bold"),
             fg=C_TEXT_MUTED,
             bg=C_PANEL_BG,
@@ -1115,7 +1375,7 @@ class ClaudeAccountsDialog(tk.Toplevel):
             highlightthickness=1,
             bd=0,
             padx=10,
-            pady=6,
+            pady=8,
         )
         sec3.pack(fill="x", pady=6)
 
@@ -1124,31 +1384,63 @@ class ClaudeAccountsDialog(tk.Toplevel):
             "1. Run in PowerShell:\n"
             '   $env:CLAUDE_CONFIG_DIR="$HOME\\.claude-secondary"\n'
             "   claude auth login\n"
-            "2. AI Desk Dashboard will automatically read the secondary profile."
+            "2. For a secondary Codex account:\n"
+            '   $env:CODEX_HOME="$HOME\\.codex-secondary"\n'
+            "   codex login\n"
+            "3. Click [ REFRESH ] above — AI Desk Dashboard reads the isolated profile automatically."
         )
         tk.Label(
             sec3,
             text=desc,
-            font=("Consolas", 7),
+            font=("Consolas", 8),
             fg=C_TEXT_WHITE,
             bg=C_PANEL_BG,
             justify="left",
             anchor="w",
+            wraplength=560,
         ).pack(fill="x")
 
-        # Close button
-        tk.Button(
-            self,
-            text="[ CLOSE ]",
-            font=("Consolas", 9, "bold"),
-            bg="#161F2E",
-            fg=C_TEXT_WHITE,
-            bd=1,
-            relief="solid",
-            cursor="hand2",
-            pady=6,
-            command=self.destroy,
-        ).pack(fill="x", padx=16, pady=(6, 16))
+    def _do_verify_isolation(self):
+        prov = self._add_provider_var.get()
+        cdir = self._add_dir_var.get().strip()
+        res = claude_usage.verify_profile_isolation(cdir, provider=prov)
+        self._add_status_var.set(("✓ " if res["isolated"] else "⚠ ") + res["reason"])
+        self._lbl_add_status.config(fg=C_GREEN if res["isolated"] else C_AMBER)
+
+    def _do_native_login(self, prov: str, cdir: str):
+        ok, msg = claude_usage.launch_native_profile_login(prov, cdir)
+        self._add_status_var.set(("✓ " if ok else "⚠ ") + msg)
+        self._lbl_add_status.config(fg=C_GREEN if ok else C_AMBER)
+
+    def _do_add_and_login(self):
+        prov = self._add_provider_var.get().strip().lower()
+        nick = self._add_label_var.get().strip() or ("Claude 2" if prov == "claude" else "Codex 2")
+        cdir = os.path.abspath(os.path.expanduser(self._add_dir_var.get().strip()))
+
+        iso = claude_usage.verify_profile_isolation(cdir, provider=prov)
+        if not iso["isolated"]:
+            self._add_status_var.set("⚠ " + iso["reason"])
+            self._lbl_add_status.config(fg=C_AMBER)
+            return
+
+        target_list = self.config.claude_profiles if prov == "claude" else self.config.codex_profiles
+        norm_cdir = os.path.normcase(cdir)
+        existing = next((p for p in target_list if os.path.normcase(os.path.abspath(os.path.expanduser(p.get("config_dir", "")))) == norm_cdir), None)
+        if existing:
+            existing["user_label"] = nick
+        else:
+            slug = os.path.basename(cdir).lstrip(".").replace("claude-", "").replace("codex-", "") or f"acct_{len(target_list)+1}"
+            target_list.append({"id": slug, "user_label": nick, "config_dir": cdir})
+        self.config.save()
+
+        ok, msg = claude_usage.launch_native_profile_login(prov, cdir)
+        self._add_status_var.set(("✓ Profile saved. " if ok else "⚠ Profile saved, but: ") + msg)
+        self._lbl_add_status.config(fg=C_GREEN if ok else C_AMBER)
+        if self.on_profiles_changed:
+            try:
+                self.on_profiles_changed()
+            except Exception:
+                pass
 
 
 # ==============================================================================

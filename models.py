@@ -51,6 +51,9 @@ class PageData:
     claude_profiles: Optional[List[ClaudeAccountProfile]] = None
     signals_data: Optional[List[PredictionMarketSignal]] = None
     news_data: Optional[List[NewsHeadline]] = None
+    # Release additions: Unified AI Capacity & DGX Compute Queue
+    unified_accounts: Optional[List[UnifiedAccountQuota]] = None
+    dgx_queue_data: Optional[DgxQueueStatus] = None
 
 
 
@@ -236,5 +239,54 @@ class Alert:
     value: str                      # e.g. "8%", "91°C", "+14 pts"
     timestamp: Any = 0.0
     action_url: Optional[str] = None
+
+
+@dataclass
+class UnifiedAccountQuota:
+    """Normalized per-account quota row for Unified AI Capacity (desktop table + MiniToo page)."""
+    account_key: str                        # Canonical dedup key (e.g. "claude:<hash>", "codex:<id>", "gemini:primary")
+    provider: str                           # "CLAUDE", "CODEX", "GEMINI"
+    nickname: str                           # Display nickname (e.g. "CODEX", "CLAUDE 1", "CLAUDE 2", "GEMINI")
+    account_identity_masked: str = "N/A"    # Masked email/id (never raw PII)
+    plan: str = "Unknown"                   # Subscription plan ("Claude Pro", "Plus", "Google AI Pro")
+    is_active: bool = False                 # Whether this is the active/primary profile
+    five_hour_remaining_pct: Optional[float] = None
+    five_hour_reset: Optional[str] = None
+    five_hour_reset_seconds: Optional[float] = None
+    weekly_remaining_pct: Optional[float] = None
+    weekly_reset: Optional[str] = None
+    weekly_reset_seconds: Optional[float] = None
+    freshness: str = "UNAVAILABLE"          # "LIVE", "CACHED", "STALE", "UNAVAILABLE"
+    auth_status: str = "NOT CONFIGURED"     # "AUTHENTICATED", "AUTH EXPIRED", "NOT CONFIGURED", "ENV OVERRIDE"
+    authority: str = "UNAVAILABLE"          # "AUTHORITATIVE", "STALE_CACHE", "UNAVAILABLE"
+    source_host: str = "local"              # "local" or remote host alias (never transfers tokens)
+    config_dir: str = ""
+    selected_for_minitoo: bool = True
+    fetched_at: Optional[str] = None
+
+
+@dataclass
+class DgxQueueStatus:
+    """Normalized remote DGX compute & job queue telemetry (reusing dgx-queue + dgx-gate)."""
+    host: str = ""
+    configured: bool = False
+    online: bool = False
+    gpu_name: str = "NVIDIA GB10"
+    gpu_util_pct: Optional[float] = None
+    gpu_temp_c: Optional[int] = None
+    mem_util_pct: Optional[float] = None
+    mem_used_gib: Optional[float] = None
+    mem_total_gib: Optional[float] = None
+    running_job_label: Optional[str] = None
+    running_job_id: Optional[int] = None
+    running_job_group: Optional[str] = None
+    running_job_progress_pct: Optional[float] = None   # Only set when actual progress is reported; never fabricated
+    queued_count: int = 0
+    next_queued_label: Optional[str] = None
+    gate_state: Optional[str] = None
+    fetched_at: Optional[str] = None
+    authority: str = "UNAVAILABLE"
+    last_seen: Optional[str] = None
+
 
 

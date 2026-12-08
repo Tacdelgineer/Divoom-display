@@ -12,6 +12,7 @@ Renders all pages:
 from __future__ import annotations
 
 import os
+import time
 from typing import Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont
 
@@ -110,12 +111,245 @@ def get_color_for_pct(pct: Optional[float], is_stale: bool = False, is_remaining
             return (50, 230, 140)   # Emerald
 
 
-def render_dashboard_page(
+def _draw_smooth_bar(
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    percent: Optional[float],
+    active_color: Tuple[int, int, int],
+    track_color: Tuple[int, int, int] = (28, 38, 56),
+):
+    """Draw a sleek flat horizontal progress bar for native 160x128 screens."""
+    draw.rectangle([x, y, x + width, y + height], fill=track_color)
+    if percent is not None:
+        clamped = max(0.0, min(100.0, float(percent)))
+        fill_w = int(round((clamped / 100.0) * width))
+        if fill_w > 0:
+            draw.rectangle([x, y, x + fill_w, y + height], fill=active_color)
+
+
+def _get_160_fonts():
+    """Load crisp fonts sized for native 160x128 IPS LCD."""
+    windir = os.environ.get("WINDIR", "C:\\Windows")
+    fonts_dir = os.path.join(windir, "Fonts")
+    try:
+        return {
+            "title": ImageFont.truetype(os.path.join(fonts_dir, "consolab.ttf"), 12),
+            "big_num": ImageFont.truetype(os.path.join(fonts_dir, "segoeuib.ttf"), 22),
+            "row": ImageFont.truetype(os.path.join(fonts_dir, "consolab.ttf"), 10),
+            "row_sm": ImageFont.truetype(os.path.join(fonts_dir, "consolab.ttf"), 9),
+            "col_hdr": ImageFont.truetype(os.path.join(fonts_dir, "consola.ttf"), 8),
+            "footer": ImageFont.truetype(os.path.join(fonts_dir, "consolab.ttf"), 10),
+            "workload": ImageFont.truetype(os.path.join(fonts_dir, "consolab.ttf"), 11),
+        }
+    except Exception:
+        d = ImageFont.load_default()
+        return {k: d for k in ("title", "big_num", "row", "row_sm", "col_hdr", "footer", "workload")}
+
+
+def _render_ai_capacity_160x128(
+    page: PageData,
+    page_num: int = 1,
+    total_pages: int = 6,
+    sub_page: Optional[int] = None,
+) -> Image.Image:
+    """Native 160x128 Unified AI Capacity screen with automatic pagination (>4 accounts)."""
+    img = Image.new("RGB", (160, 128), (11, 15, 25))
+    draw = ImageDraw.Draw(img)
+    f = _get_160_fonts()
+
+    draw.rectangle([0, 0, 159, 127], outline=(25, 35, 55))
+
+    # Header: AI CAPACITY (left) + avail/total (right)
+    draw.text((7, 5), "AI CAPACITY", fill=(90, 175, 255), font=f["title"])
+
+    avail_text = (page.badge or "0/0").upper()
+    avail_color = (50, 230, 140) if page.badge_color == "green" else (
+        (245, 175, 50) if page.badge_color == "amber" else (140, 155, 175)
+    )
+    ab = f["title"].getbbox(avail_text)
+    draw.text((153 - (ab[2] - ab[0]), 5), avail_text, fill=avail_color, font=f["title"])
+
+    draw.line([(7, 20), (153, 20)], fill=(28, 40, 62), width=1)
+
+    # Column headers
+    c_hdr = (108, 125, 152)
+    draw.text((8, 23), "ACCOUNT", fill=c_hdr, font=f["col_hdr"])
+    draw.text((70, 23), "5H", fill=c_hdr, font=f["col_hdr"])
+    draw.text((98, 23), "WK", fill=c_hdr, font=f["col_hdr"])
+    draw.text((125, 23), "RESET", fill=c_hdr, font=f["col_hdr"])
+
+    accounts = [a for a in (page.unified_accounts or []) if getattr(a, "selected_for_minitoo", True)]
+    per_page = 4
+    num_sub_pages = max(1, (len(accounts) + per_page - 1) // per_page)
+    if sub_page is None:
+        cur_sub = int(time.time() // 6.0) % num_sub_pages if num_sub_pages > 1 else 0
+    else:
+        cur_sub = max(0, min(num_sub_pages - 1, int(sub_page)))
+
+    slice_accts = accounts[cur_sub * per_page : (cur_sub + 1) * per_page]
+
+    if not slice_accts:
+        msg = "NO ACCOUNTS"
+        mb = f["row"].getbbox(msg)
+        draw.text(((160 - (mb[2] - mb[0])) // 2, 58), msg, fill=(120, 138, 165), font=f["row"])
+    else:
+        y = 34
+        for acc in slice_accts:
+            # Rounded row card
+            draw.rounded_rectangle([5, y, 154, y + 15], radius=2, fill=(18, 26, 40), outline=(28, 38, 56))
+            nick = (acc.nickname or acc.provider or "ACCT").upper()[:10]
+            draw.text((8, y + 3), nick, fill=(228, 236, 248), font=f["row_sm"])
+
+            # 5H remaining %
+            if acc.five_hour_remaining_pct is not None:
+                p5 = int(round(acc.five_hour_remaining_pct))
+                s5 = f"{p5}%"
+                c5 = get_color_for_pct(acc.five_hour_remaining_pct, is_remaining=True)
+            else:
+                s5 = "N/A"
+                c5 = (110, 125, 145)
+            b5 = f["row_sm"].getbbox(s5)
+            draw.text((88 - (b5[2] - b5[0]), y + 3), s5, fill=c5, font=f["row_sm"])
+
+            # Weekly remaining %
+            if acc.weekly_remaining_pct is not None:
+                pw = int(round(acc.weekly_remaining_pct))
+                sw = f"{pw}%"
+                cw = (245, 75, 75) if pw < 15 else ((245, 175, 50) if pw < 30 else (120, 175, 255))
+            else:
+                sw = "N/A"
+                cw = (110, 125, 145)
+            bw = f["row_sm"].getbbox(sw)
+            draw.text((117 - (bw[2] - bw[0]), y + 3), sw, fill=cw, font=f["row_sm"])
+
+            # Reset countdown
+            rst = (acc.five_hour_reset or "--:--")[:6]
+            br = f["row_sm"].getbbox(rst)
+            draw.text((151 - (br[2] - br[0]), y + 3), rst, fill=(195, 208, 226), font=f["row_sm"])
+
+            y += 17
+
+    # Footer divider + Next Reset banner
+    draw.line([(7, 105), (153, 105)], fill=(28, 40, 62), width=1)
+    foot_l = (page.footer_left or "ALL READY").upper()
+    foot_c = (245, 175, 50) if "RESET" in foot_l else (50, 230, 140)
+    draw.text((7, 110), foot_l[:20], fill=foot_c, font=f["footer"])
+
+    if num_sub_pages > 1:
+        p_ind = f"{cur_sub + 1}/{num_sub_pages}"
+        pb = f["row_sm"].getbbox(p_ind)
+        draw.text((153 - (pb[2] - pb[0]), 111), p_ind, fill=(108, 128, 156), font=f["row_sm"])
+
+    return img
+
+
+def _render_dgx_queue_160x128(
     page: PageData,
     page_num: int = 1,
     total_pages: int = 6,
 ) -> Image.Image:
-    """Render a 128x128 pixel-perfect dashboard frame for any normalized PageData."""
+    """Native 160x128 DGX Compute Queue screen matching hardware telemetry + real job queue."""
+    img = Image.new("RGB", (160, 128), (11, 15, 25))
+    draw = ImageDraw.Draw(img)
+    f = _get_160_fonts()
+
+    draw.rectangle([0, 0, 159, 127], outline=(25, 35, 55))
+
+    # Header: DGX COMPUTE (left) + status dot (right)
+    draw.text((7, 5), "DGX COMPUTE", fill=(154, 230, 48), font=f["title"])
+    if page.is_offline:
+        dot_c = (245, 75, 75) if page.badge_color == "red" else (110, 125, 145)
+    else:
+        dot_c = (50, 230, 140)
+    draw.ellipse([145, 8, 153, 16], fill=dot_c)
+    draw.line([(7, 20), (153, 20)], fill=(28, 40, 62), width=1)
+
+    if page.is_offline:
+        off_txt = (page.offline_msg or "OFFLINE").upper()
+        ob = f["title"].getbbox(off_txt)
+        draw.text(((160 - (ob[2] - ob[0])) // 2, 48), off_txt, fill=(245, 85, 85), font=f["title"])
+        sub = (page.offline_sub or "UNAVAILABLE").upper()
+        sb = f["row_sm"].getbbox(sub)
+        draw.text(((160 - (sb[2] - sb[0])) // 2, 68), sub, fill=(140, 156, 180), font=f["row_sm"])
+        return img
+
+    st = page.dgx_queue_data
+    gpu_pct = st.gpu_util_pct if st else (page.primary_metric.pct if page.primary_metric else None)
+    gpu_str = f"{int(round(gpu_pct))}%" if gpu_pct is not None else "N/A"
+    if gpu_pct is None:
+        c_gpu = (120, 138, 165)
+    elif gpu_pct >= 90:
+        c_gpu = (245, 75, 75)
+    elif gpu_pct >= 75:
+        c_gpu = (165, 230, 45)
+    else:
+        c_gpu = (154, 230, 48)
+
+    # Big GPU % on left
+    draw.text((7, 23), gpu_str, fill=c_gpu, font=f["big_num"])
+
+    # Right of GPU %: GPU LOAD + temp · mem
+    draw.text((66, 26), "GPU LOAD", fill=(125, 142, 170), font=f["row_sm"])
+    temp_s = f"{st.gpu_temp_c}°C" if (st and st.gpu_temp_c is not None) else "N/A"
+    mem_s = f"{int(round(st.mem_util_pct))}% MEM" if (st and st.mem_util_pct is not None) else "N/A MEM"
+    draw.text((66, 38), f"{temp_s} · {mem_s}", fill=(228, 236, 248), font=f["row_sm"])
+
+    # GPU Load Bar
+    _draw_smooth_bar(draw, 7, 54, 146, 5, gpu_pct, active_color=c_gpu)
+
+    # Running Workload section
+    draw.text((7, 64), "RUNNING", fill=(120, 138, 165), font=f["col_hdr"])
+
+    run_label = (st.running_job_label if st else None) or (
+        page.secondary_metric.value if (page.secondary_metric and page.secondary_metric.value != "IDLE") else None
+    )
+    prog_pct = st.running_job_progress_pct if st else (page.secondary_metric.pct if page.secondary_metric else None)
+
+    if run_label:
+        draw.text((7, 75), run_label[:16], fill=(235, 242, 252), font=f["workload"])
+        if prog_pct is not None:
+            p_str = f"{int(round(prog_pct))}%"
+            pb = f["row"].getbbox(p_str)
+            draw.text((153 - (pb[2] - pb[0]), 76), p_str, fill=(50, 230, 140), font=f["row"])
+            _draw_smooth_bar(draw, 7, 90, 146, 5, prog_pct, active_color=(50, 230, 140))
+        else:
+            # Active job without numeric progress reported — never fabricate %
+            p_str = "ACTIVE"
+            pb = f["col_hdr"].getbbox(p_str)
+            draw.text((153 - (pb[2] - pb[0]), 77), p_str, fill=(50, 230, 140), font=f["col_hdr"])
+            _draw_smooth_bar(draw, 7, 90, 146, 5, 100.0, active_color=(36, 115, 82))
+    else:
+        draw.text((7, 75), "IDLE", fill=(120, 138, 165), font=f["workload"])
+        _draw_smooth_bar(draw, 7, 90, 146, 5, 0.0, active_color=(50, 230, 140))
+
+    # Queue count & next workload
+    q_count = st.queued_count if st else 0
+    q_word = "JOB" if q_count == 1 else "JOBS"
+    q_color = (245, 175, 50) if q_count > 0 else (120, 190, 145)
+    draw.text((7, 100), f"QUEUE: {q_count} {q_word}", fill=q_color, font=f["footer"])
+
+    next_lbl = (st.next_queued_label if st else None) or "NONE"
+    draw.text((7, 113), f"NEXT: {next_lbl[:17]}", fill=(135, 150, 176), font=f["row_sm"])
+
+    return img
+
+
+def render_dashboard_page(
+    page: PageData,
+    page_num: int = 1,
+    total_pages: int = 6,
+    sub_page: Optional[int] = None,
+) -> Image.Image:
+    """Render a dashboard frame (native 160x128 for ai_capacity/dgx_queue, 128x128 for legacy pages)."""
+    p_id_fast = (page.page_id or "").lower()
+    if p_id_fast == "ai_capacity":
+        return _render_ai_capacity_160x128(page, page_num=page_num, total_pages=total_pages, sub_page=sub_page)
+    if p_id_fast == "dgx_queue":
+        return _render_dgx_queue_160x128(page, page_num=page_num, total_pages=total_pages)
+
     img = Image.new("RGB", (128, 128), (11, 15, 25))  # Deep slate night blue
     draw = ImageDraw.Draw(img)
     fonts = get_fonts()

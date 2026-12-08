@@ -93,9 +93,11 @@ Every card reports its data state truthfully (**Live**, **Stale**, **Unavailable
 
 | Integration | Status | Source | Notes |
 | :--- | :--- | :--- | :--- |
-| **OpenAI Codex Quota** | Live (`AUTHORITATIVE`) | `~/.codex/auth.json` | Displays 5-hour & weekly `% left` + reset timers when signed into Codex CLI. |
-| **Google Gemini / Antigravity** | Live (`AUTHORITATIVE`) | Local `agy -p /usage` | Displays Pro & Flash `% left` when Antigravity CLI is installed. |
-| **Anthropic Claude** | Diagnostics only (`UNAVAILABLE` quota) | `~/.claude.json` | Displays masked account (`de***@example.com`), plan tier, auth type & env precedence. **Quota percentages are currently unavailable** because Claude Code CLI does not expose a local quota API. |
+| **OpenAI Codex Quota** | Live (`AUTHORITATIVE`) | `~/.codex/auth.json` + isolated `CODEX_HOME` profiles | Displays 5-hour & weekly `% left` + reset timers for primary and isolated secondary accounts. |
+| **Google Gemini / Antigravity** | Live (`AUTHORITATIVE`) | Local `agy -p /usage` | Displays 5-hour & weekly `% left` + reset timers when Antigravity CLI is installed. |
+| **Anthropic Claude** | Live (`AUTHORITATIVE`) or honest `UNAVAILABLE` | First-party OAuth (`api.anthropic.com/api/oauth/usage`) via isolated `CLAUDE_CONFIG_DIR` | Displays live 5-hour & weekly `% left`, reset timers, masked account (`de***@example.com`), plan tier, env precedence, and multi-account isolation. Automatically caches (5 min) and honors `Retry-After` backoff; truthfully reports `Auth Expired / N/A` when signed out. |
+| **Unified AI Capacity *(160×128 native)*** | Live (`AUTHORITATIVE`) | Deduplicated across Codex, Claude & Gemini | Consolidated desktop account table + native 160×128 MiniToo page showing per-account 5H/WK `% left`, reset countdowns, next reset banner, and automatic pagination (>4 accounts). Never sums incompatible provider quotas. |
+| **DGX Compute Queue *(optional, 160×128 native)*** | Optional (`AUTHORITATIVE` when set) | SSH (`dgx-queue` + `dgx-gate` + `nvidia-smi`) | Hidden until an SSH compute host is configured in Settings. Displays GPU load, temperature, unified memory %, running workload, genuine job progress (only when reported), queued job count, and next queued workload. |
 | **Crypto Markets (BTC, ETH, SOL, DOGE, PEPE)** | Live (`AUTHORITATIVE`) | CoinGecko Public API | Zero API keys; 60s local cache (`STALE_CACHE` fallback when offline). |
 | **US Equities (Top 10 Market Cap & Volatility)** | Live (`AUTHORITATIVE`) | Yahoo Finance Public | Share-class deduplicated (`GOOGL`, `BRK-B`), 1D sparklines, `Cap` / `Volatile` toggle. |
 | **Polymarket Signals** | Live (`CALCULATED`) | Polymarket Gamma API + RSS | Public read-only market-implied probabilities (no wallets, no keys, no trading). |
@@ -126,7 +128,7 @@ Every card reports its data state truthfully (**Live**, **Stale**, **Unavailable
 ## Development & Testing
 
 ```powershell
-# Run full unit test suite (106 tests)
+# Run full unit test suite (116 tests)
 pytest tests/ -v
 
 # Headless terminal status report
@@ -139,6 +141,13 @@ pyinstaller "AI Desk Dashboard.spec"
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for architecture details and contribution guidelines.
 
 ---
+
+## Acknowledgments & Attribution
+
+First-party OAuth usage & rate-limit-safe caching patterns for Claude Code were audited and adapted from MIT-licensed open-source references:
+- [steipete/CodexBar](https://github.com/steipete/CodexBar) (MIT License, Copyright © 2026 Peter Steinberger)
+- [ProtonDev-sys/CodexBar-Windows](https://github.com/ProtonDev-sys/CodexBar-Windows) (MIT License)
+- [robinebers/openusage](https://github.com/robinebers/openusage) & [mesomya/openusage-windows](https://github.com/mesomya/openusage-windows) (MIT License, Copyright © 2026 Robin Ebers / mesomya)
 
 ## License
 

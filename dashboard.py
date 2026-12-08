@@ -46,11 +46,13 @@ PAGE_KEYS = [
     "doge",
     "pepe",
     "crypto",
+    "ai_capacity",
     "codex",
     "gemini",
     "claude",
     "local_pc",
     "dgx_spark",
+    "dgx_queue",
     "coding",
     "services",
     "ai_activity",
@@ -64,12 +66,18 @@ def collect_page(page_id: str, repo_path: str = ".", dgx_host: str = "") -> Page
     """Collect normalized data for a given page key."""
     norm_id = page_id.lower().strip()
     if norm_id in ("claude", "codex", "gemini"):
-        prov = get_provider(norm_id)
+        prov = get_provider(norm_id, dgx_host=dgx_host)
         return provider_to_page_data(prov.get_usage())
+    elif norm_id in ("ai_capacity", "capacity"):
+        from ai_capacity import UnifiedAiCapacityCollector
+        return UnifiedAiCapacityCollector(dgx_host=dgx_host).collect()
     elif norm_id in ("local_pc", "pc", "local"):
         return LocalPcCollector().collect()
     elif norm_id in ("dgx_spark", "dgx", "spark"):
         return DgxSparkCollector(host=dgx_host).collect()
+    elif norm_id in ("dgx_queue", "dgx_compute", "queue"):
+        from dgx_queue import DgxQueueCollector
+        return DgxQueueCollector(host=dgx_host).collect()
     elif norm_id in ("coding", "git", "repo"):
         return CodingStatusCollector(repo_path=repo_path).collect()
     elif norm_id == "crypto":

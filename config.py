@@ -26,9 +26,9 @@ ALL_PAGE_IDS = [
     # Crypto
     "btc", "eth", "sol", "doge", "pepe", "crypto",
     # AI Usage
-    "codex", "gemini", "claude",
+    "ai_capacity", "codex", "gemini", "claude",
     # System
-    "local_pc", "dgx_spark", "services", "coding", "ai_activity",
+    "local_pc", "dgx_spark", "dgx_queue", "services", "coding", "ai_activity",
     # Stocks
     "stocks_market_cap", "stocks_volatile",
     # Signals & Predictions
@@ -42,11 +42,13 @@ PAGE_LABELS = {
     "doge": "Dogecoin (DOGE)",
     "pepe": "Pepe (PEPE)",
     "crypto": "Crypto Overview",
+    "ai_capacity": "Unified AI Capacity",
     "codex": "Codex Quota",
     "gemini": "Gemini Quota",
     "claude": "Claude Status",
     "local_pc": "Local PC Hardware",
     "dgx_spark": "DGX Spark Server",
+    "dgx_queue": "DGX Compute Queue",
     "services": "Workstation Services",
     "coding": "Active Workspace",
     "ai_activity": "AI Activity Monitor",
@@ -73,8 +75,8 @@ SECTION_TITLES = {
 
 DEFAULT_SECTION_CARDS = {
     SECTION_CRYPTO: ["btc", "eth", "sol", "doge", "pepe"],
-    SECTION_AI_USAGE: ["codex", "gemini", "claude"],
-    SECTION_SYSTEM: ["local_pc", "dgx_spark", "services", "coding", "ai_activity"],
+    SECTION_AI_USAGE: ["ai_capacity", "codex", "gemini", "claude"],
+    SECTION_SYSTEM: ["local_pc", "dgx_spark", "dgx_queue", "services", "coding", "ai_activity"],
     SECTION_STOCKS: ["stocks_market_cap"],
     SECTION_SIGNALS: ["signals"],
 }
@@ -163,11 +165,15 @@ class DashboardConfig:
     creator_mode: bool = False
     creator_aspect: str = "16:9"  # "16:9", "9:16"
 
-    # Milestone 12 Claude Account Profiles
+    # Milestone 12 Claude Account Profiles & Multi-Provider Accounts
     claude_profiles: List[Dict[str, Any]] = field(default_factory=lambda: [
         {"id": "personal", "user_label": "Personal", "config_dir": os.path.expanduser("~/.claude")},
         {"id": "secondary", "user_label": "Secondary", "config_dir": os.path.expanduser("~/.claude-secondary")},
     ])
+    codex_profiles: List[Dict[str, Any]] = field(default_factory=lambda: [
+        {"id": "codex_primary", "user_label": "CODEX", "config_dir": os.path.expanduser("~/.codex")},
+    ])
+    ai_capacity_hidden_accounts: List[str] = field(default_factory=list)
 
     # Option B Modern Developer Dashboard layout state
     sidebar_collapsed: bool = False
@@ -300,7 +306,7 @@ class DashboardConfig:
             self.enabled_sections[SECTION_STOCKS] = False
             self.enabled_sections[SECTION_SIGNALS] = False
             for c in ALL_PAGE_IDS:
-                if c in ("codex", "gemini", "claude", "ai_activity"):
+                if c in ("ai_capacity", "codex", "gemini", "claude", "ai_activity"):
                     self.enabled_cards[c] = True
                 else:
                     self.enabled_cards[c] = False
@@ -360,7 +366,7 @@ class DashboardConfig:
             self.enabled_sections[SECTION_STOCKS] = False
             self.enabled_sections[SECTION_SIGNALS] = False
             for c in ALL_PAGE_IDS:
-                if c in ("local_pc", "dgx_spark", "services", "coding", "ai_activity"):
+                if c in ("local_pc", "dgx_spark", "dgx_queue", "services", "coding", "ai_activity"):
                     self.enabled_cards[c] = True
                 else:
                     self.enabled_cards[c] = False
@@ -368,8 +374,12 @@ class DashboardConfig:
 
     def get_active_pages(self) -> List[str]:
         """Return the enabled pages in the customized order for MiniToo rotation."""
+        has_dgx = bool((self.dgx_host or "").strip())
         active = []
         for p in self.page_order:
+            # DGX Compute Queue is optional and hidden when no remote compute node is configured
+            if p == "dgx_queue" and not has_dgx:
+                continue
             # Check if card is enabled on MiniToo and its parent section is enabled
             if self.enabled_cards_minitoo.get(p, True):
                 parent_sec = None
@@ -393,6 +403,8 @@ class DashboardConfig:
                              if self.enabled_cards.get(p, True))
         if any(p in pages for p in ("btc", "eth", "sol", "doge", "pepe")):
             pages.discard("crypto")  # The desktop draws individual asset cards.
+        if not (self.dgx_host or "").strip():
+            pages.discard("dgx_queue")  # Optional remote compute queue page.
         unused_stock = "stocks_market_cap" if self.stock_mode == "volatile" else "stocks_volatile"
         pages.discard(unused_stock)
         # The stock view uses the section's card toggle for either ranking mode.
@@ -482,6 +494,10 @@ class DashboardConfig:
                 {"id": "personal", "user_label": "Personal", "config_dir": os.path.expanduser("~/.claude")},
                 {"id": "secondary", "user_label": "Secondary", "config_dir": os.path.expanduser("~/.claude-secondary")},
             ]),
+            codex_profiles=data.get("codex_profiles", [
+                {"id": "codex_primary", "user_label": "CODEX", "config_dir": os.path.expanduser("~/.codex")},
+            ]),
+            ai_capacity_hidden_accounts=data.get("ai_capacity_hidden_accounts", []),
             sidebar_collapsed=bool(data.get("sidebar_collapsed", False)),
             inspector_collapsed=bool(data.get("inspector_collapsed", False)),
             active_nav=data.get("active_nav", "overview"),

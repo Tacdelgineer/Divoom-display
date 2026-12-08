@@ -166,6 +166,11 @@ pyinstaller "AI Desk Dashboard.spec"
     - Navigation headers and desktop controls must use native interactive widgets (`tk.Button` with `command=` callbacks, hand cursors, and dynamic hover styling) pinned to persistent frames above scrollable viewports. Never mix raw viewport `(event.x, event.y)` hit detection with canvas-scrolled or DPI-scaled content, and never clear interactive geometry bindings during canvas redraws.
     - Decouple device state from desktop controls: a disconnected or reconnecting peripheral (e.g., MiniToo or Ditoo) must never disable unrelated desktop controls (Settings, Creator mode, Presets).
 
+12. **Windows Isolated-Desktop & Agent Launch Cleanup Invariant**:
+    - Sandboxed agent shells (such as Antigravity's `WinSta0\exebox-*` desktop) do **not** run on the user's interactive `WinSta0\Default` desktop. Any GUI instance of `AI Desk Dashboard.exe` or `python dashboard_app.py` started from an agent shell is invisible to the user, yet holds the session-scoped single-instance mutex (`Local\AiDeskDashboard.ManualOnly`) and Bluetooth SPP COM port, causing manual Explorer/Taskbar launches to report *"Another instance is already running... no visible window was found"*.
+    - **Never leave an agent-launched dashboard instance running** after verification. Always close/stop every test instance and verify `Get-Process "AI Desk Dashboard" -ErrorAction SilentlyContinue` returns nothing before finishing; let the user perform the final manual launch on `WinSta0\Default`.
+    - Whenever rebuilding `dist\AI Desk Dashboard.exe`, synchronize all local executable copies (`release\AI Desk Dashboard.exe`, `release\AI-Desk-Dashboard-v1.0.0-win64\AI Desk Dashboard.exe`, and `release\AI-Desk-Dashboard-v1.0.0-win64.zip`) and regenerate `release\SHA256SUMS.txt`.
+
 ---
 
 ## 7. Milestone Workflow for Agents
@@ -173,7 +178,7 @@ pyinstaller "AI Desk Dashboard.spec"
 When assigned a task or feature in this repository:
 1. **Understand & Verify**: Inspect existing code and check active behavior. Do not assume or rewrite working components.
 2. **Scope the Edit**: Make the minimal, surgical set of changes required for the current milestone.
-3. **Run Validation Checks**: Run Python compilation, unit tests, and terminal diagnostic checks.
+3. **Run Validation Checks**: Run Python compilation, unit tests, and terminal diagnostic checks. Close every agent-launched GUI instance before exiting.
 4. **Update Documentation**: Keep docs in sync with any schema or interface changes.
 5. **Stop**: Report results clearly and wait for user review before proceeding to subsequent milestones.
 

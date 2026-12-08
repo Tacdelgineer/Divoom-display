@@ -8,7 +8,7 @@ import sys
 import time
 from PIL import Image, ImageDraw, ImageFont
 
-MINITOO_MAC = "00:00:00:00:00:00"
+MINITOO_MAC = "AA:BB:CC:DD:EE:FF"
 RFCOMM_CHANNEL = 1
 CHUNK_SIZE = 256
 CMD_APP_NEW_GIF_CMD2020 = 0x8B

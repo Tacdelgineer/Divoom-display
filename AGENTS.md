@@ -71,7 +71,7 @@
 | `signals_provider.py` | Polymarket prediction markets & RSS news | Public read-only Gamma API; no auth/wallets; deterministic attention score |
 | `market_provider.py` | Stock quotes, Top 10 US Market Cap, Volatility | Deduplicates share classes (GOOGL, BRK); sparklines; cached |
 | `collectors.py` | Data collectors (GPU, DGX, Crypto, Stocks, Signals) | Consolidated requests; 60s caches; never block the UI thread |
-| `claude_usage.py` | Claude account diagnostics & profile reader | Safe masking (`no***@gmail.com`); env precedence; no token scraping |
+| `claude_usage.py` | Claude account diagnostics & profile reader | Safe masking (`de***@example.com`); env precedence; no token scraping |
 | `providers.py` | AI Quota providers (Codex, Gemini, Claude) | Preserves authority levels; strictly calculates % LEFT |
 | `models.py` | Unified data structures (`PageData`, `StockQuote`, `Alert`) | Clean dataclasses; formatted helpers; Alert model architecture |
 | `renderer.py` | Pixel-perfect 160×128 image generator | Pillow graphics; MiniToo layout for market cap and signals |
@@ -143,7 +143,7 @@ pyinstaller "AI Desk Dashboard.spec"
    - For Claude: Displays cached remaining or `N/A` (never fabricate).
 4. **DO NOT Log or Expose Secrets or Identifiers**:
    - Never log or store raw API keys, OAuth tokens, or unmasked email addresses.
-   - User account emails must always be masked (e.g. `no***@gmail.com`).
+   - User account emails must always be masked (e.g. `de***@example.com`).
 5. **No Visible Child Console Flashing on Windows**:
    - Always route child processes (`nvidia-smi`, `git`, `ssh`, `agy`) through `subproc.py`.
    - Injects `CREATE_NO_WINDOW = 0x08000000`, `SW_HIDE`, and `shell=False`.

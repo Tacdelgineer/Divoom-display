@@ -3,7 +3,7 @@ Divoom Ditoo / Ditoo Plus 16x16 Hardware Device Driver.
 Handles connection, transport framing, proof-of-life tests, and image dispatch.
 
 Supports:
-1. BLE GATT Transparent UART via Bleak (DitooPro-Light: 00:00:00:00:00:00).
+1. BLE GATT Transparent UART via Bleak (DitooPro-Light, auto-discovered or configured MAC).
 2. Classic Bluetooth SPP via virtual COM port (when paired as Ditoo-Audio in Windows).
 3. Automatic reconnection and state restoration on power loss.
 """
@@ -35,7 +35,7 @@ BLE_CHAR_TX = "49535343-8841-43f4-a8d4-ecbe34729bb3"      # Host -> Device (writ
 BLE_CHAR_RX = "49535343-1e4d-4bd9-ba61-23c647249616"      # Device -> Host (notify / write-without-response)
 BLE_CHAR_CTRL = "49535343-aca3-481c-91ec-d85e28a60318"    # Control / Flow
 
-DEFAULT_DITOO_BLE_MAC = "00:00:00:00:00:00"
+DEFAULT_DITOO_BLE_MAC = ""
 
 
 def frame_spp(cmd: int, payload: bytes = b"") -> bytes:

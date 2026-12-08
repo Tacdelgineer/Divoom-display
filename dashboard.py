@@ -60,7 +60,7 @@ PAGE_KEYS = [
 ]
 
 
-def collect_page(page_id: str, repo_path: str = ".", dgx_host: str = "dgx") -> PageData:
+def collect_page(page_id: str, repo_path: str = ".", dgx_host: str = "") -> PageData:
     """Collect normalized data for a given page key."""
     norm_id = page_id.lower().strip()
     if norm_id in ("claude", "codex", "gemini"):
@@ -91,7 +91,7 @@ def collect_page(page_id: str, repo_path: str = ".", dgx_host: str = "dgx") -> P
 
 
 
-def collect_all_pages(repo_path: str = ".", dgx_host: str = "dgx") -> List[PageData]:
+def collect_all_pages(repo_path: str = ".", dgx_host: str = "") -> List[PageData]:
     """Collect all dashboard pages in standard product order."""
     pages: List[PageData] = []
     for k in PAGE_KEYS:
@@ -151,7 +151,7 @@ def print_usage_debug():
     print("\n" + "=" * 68)
 
 
-def print_status(display_name: str, repo_path: str = ".", dgx_host: str = "dgx"):
+def print_status(display_name: str, repo_path: str = ".", dgx_host: str = ""):
     """Print comprehensive status for all providers, machines, and display backends."""
     print("=" * 68)
     print("  AI DESK DASHBOARD — STATUS & PROVENANCE REPORT")
@@ -317,7 +317,7 @@ def run_cycle(
     interval: float = 4.0,
     max_count: Optional[int] = None,
     repo_path: str = ".",
-    dgx_host: str = "dgx",
+    dgx_host: str = "",
     input_adapter: Optional[BaseInputAdapter] = None,
 ):
     """Continuously rotate through all 9 pages with physical input navigation support."""

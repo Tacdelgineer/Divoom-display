@@ -60,7 +60,7 @@ def find_minitoo_port() -> Optional[str]:
         hwid = port.hwid.upper()
         desc = port.description.upper()
         # Divoom MiniToo vendor/device signatures
-        if "000105D6" in hwid or "05D6_PID&000A" in hwid or "000000000000" in hwid or "MINITOO" in desc:
+        if "000105D6" in hwid or "05D6_PID&000A" in hwid or "MINITOO" in desc:
             return port.device
     return None
 

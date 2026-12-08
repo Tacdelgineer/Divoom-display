@@ -111,6 +111,7 @@ class MiniTooInputAdapter(BaseInputAdapter):
         knob_enabled: bool = True,
         poll_rate: str = "AUTO",
         bt_mode: str = "NORMAL",
+        existing_ser: Optional[Any] = None,
     ):
         self.port = port or self.find_port()
         self.baudrate = baudrate
@@ -130,10 +131,11 @@ class MiniTooInputAdapter(BaseInputAdapter):
         self._channel_history: list[float] = []
         self._consecutive_misses: int = 0
         self.max_consecutive_misses: int = 8
+        self.last_error: Optional[str] = None
         self.ser: Optional[serial.Serial] = None
 
         self.set_poll_rate(poll_rate, bt_mode)
-        self._connect()
+        self._connect(existing_ser=existing_ser)
 
     def set_poll_rate(self, rate_str: str = "AUTO", mode: str = "NORMAL"):
         """Adjust poll interval dynamically."""
@@ -221,21 +223,50 @@ class MiniTooInputAdapter(BaseInputAdapter):
         except Exception:
             return False
 
-    def _connect(self) -> bool:
+    def _connect(self, existing_ser: Optional[Any] = None) -> bool:
         if serial is None or not self.port:
             return False
+        self.last_error = None
         try:
-            self.ser = serial.Serial(self.port, self.baudrate, timeout=0.04, write_timeout=0.5)
-            time.sleep(0.25)
-            if self.ser.in_waiting:
-                flushed = self.ser.read(self.ser.in_waiting)
-                self._record_display_traffic("read", 1, len(flushed))
+            adopted = existing_ser is not None and getattr(existing_ser, "is_open", False)
+            if adopted:
+                self.ser = existing_ser
+                try:
+                    self.ser.timeout = 0.04
+                    self.ser.write_timeout = 0.5
+                except Exception:
+                    pass
+                if self.ser.in_waiting:
+                    flushed = self.ser.read(self.ser.in_waiting)
+                    self._record_display_traffic("read", 1, len(flushed))
+            else:
+                last_exc: Optional[Exception] = None
+                for attempt in range(3):
+                    try:
+                        self.ser = serial.Serial(self.port, self.baudrate, timeout=0.04, write_timeout=0.5)
+                        last_exc = None
+                        break
+                    except Exception as e:
+                        last_exc = e
+                        low = str(e).lower()
+                        if attempt < 2 and ("access is denied" in low or "permissionerror" in low or "in use" in low):
+                            time.sleep(0.5)
+                            continue
+                        raise
+                if last_exc is not None:
+                    raise last_exc
 
-            # Verify live SPP response before claiming connected
-            if not self.verify_connection(timeout=0.7):
-                print(f"[INPUT] Warning: {self.port} opened but MiniToo did not respond to SPP handshake.")
-                self.close()
-                return False
+                time.sleep(0.25)
+                if self.ser.in_waiting:
+                    flushed = self.ser.read(self.ser.in_waiting)
+                    self._record_display_traffic("read", 1, len(flushed))
+
+                # Verify live SPP response before claiming connected
+                if not self.verify_connection(timeout=0.7):
+                    self.last_error = f"{self.port} opened but MiniToo did not respond to SPP handshake"
+                    print(f"[INPUT] Warning: {self.last_error}.")
+                    self.close()
+                    return False
 
             # Ensure device is in Custom/DIY Channel 5
             self.set_channel(5)
@@ -247,6 +278,7 @@ class MiniTooInputAdapter(BaseInputAdapter):
             print(f"[INPUT] Connected to MiniToo on {self.port} (Channel 5 active, Centered Base Vol: {self.current_base_vol}, Poll Interval: {self.poll_interval}s)")
             return True
         except Exception as e:
+            self.last_error = str(e)
             print(f"[INPUT] Warning: Could not open {self.port} for physical controls: {e}")
             self.close()
             return False
@@ -437,9 +469,11 @@ class MiniTooInputAdapter(BaseInputAdapter):
         return InputEvent.NONE
 
     def close(self) -> None:
-        if self.ser and self.ser.is_open:
+        ser = self.ser
+        self.ser = None
+        if ser is not None:
             try:
-                self.ser.close()
+                if getattr(ser, "is_open", False):
+                    ser.close()
             except Exception:
                 pass
-            self.ser = None

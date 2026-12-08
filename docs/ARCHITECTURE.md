@@ -160,7 +160,7 @@ This guarantees:
 
 ### Diagnostic Inspection (`claude_usage.py`)
 The dashboard queries:
-- **Account Identity**: Masked email (e.g. `no***@gmail.com`) read safely from `~/.claude.json` (`oauthAccount.emailAddress`). Raw email is never displayed or committed.
+- **Account Identity**: Masked email (e.g. `de***@example.com`) read safely from `~/.claude.json` (`oauthAccount.emailAddress`). Raw email is never displayed or committed.
 - **Plan Tier**: Read from `organizationType` (`claude_pro`) and `billingType`.
 - **Auth Type**: `Subscription (OAuth)` vs `API Key`.
 - **Environment Variables**: Audited in strict order of precedence:

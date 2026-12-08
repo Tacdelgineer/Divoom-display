@@ -83,7 +83,7 @@ class _FakeSerial:
 
 def test_incoming_vs_outgoing_bt_port_classification():
     incoming = r"BTHENUM\{00001101-0000-1000-8000-00805F9B34FB}_LOCALMFG&0000\A&2D6DB6AA&0&000000000000_00000000"
-    outgoing = r"BTHENUM\{00001101-0000-1000-8000-00805F9B34FB}_VID&000105D6_PID&000A\A&24C9D853&0&000000000000_C00000000"
+    outgoing = r"BTHENUM\{00001101-0000-1000-8000-00805F9B34FB}_VID&000105D6_PID&000A\A&24C9D853&0&AABBCCDDEEFF_C00000000"
     assert detector.is_incoming_bt_port(incoming) is True
     assert detector.is_outgoing_bt_port(incoming) is False
     assert detector.is_incoming_bt_port(outgoing) is False
@@ -105,8 +105,8 @@ def test_diagnose_ble_only_paired_missing_classic_spp():
     ]
     bt_devs = [
         {
-            "mac": "00:00:00:00:00:00",
-            "mac_plain": "000000000000",
+            "mac": "AA:BB:CC:DD:EE:FF",
+            "mac_plain": "AABBCCDDEEFF",
             "name": "Divoom MiniToo-Audio",
             "authenticated": False,
             "connected": True,
@@ -130,7 +130,7 @@ def test_diagnose_changed_com_port_rediscovery():
         _fake_port("COM4", "Standard Serial over Bluetooth link (COM4)",
                    r"BTHENUM\{00001101-0000-1000-8000-00805F9B34FB}_LOCALMFG&0000\A&2D6DB6AA&0&000000000000_00000000"),
         _fake_port("COM14", "Standard Serial over Bluetooth link (COM14)",
-                   r"BTHENUM\{00001101-0000-1000-8000-00805F9B34FB}_VID&000105D6_PID&000A\A&24C9D853&0&000000000000_C00000000"),
+                   r"BTHENUM\{00001101-0000-1000-8000-00805F9B34FB}_VID&000105D6_PID&000A\A&24C9D853&0&AABBCCDDEEFF_C00000000"),
     ]
 
     def fake_probe(port_name, timeout=0.6):
@@ -150,7 +150,7 @@ def test_diagnose_changed_com_port_rediscovery():
 def test_diagnose_port_busy_detected():
     ports = [
         _fake_port("COM14", "Standard Serial over Bluetooth link (COM14)",
-                   r"BTHENUM\{00001101-0000-1000-8000-00805F9B34FB}_VID&000105D6_PID&000A\A&24C9D853&0&000000000000_C00000000"),
+                   r"BTHENUM\{00001101-0000-1000-8000-00805F9B34FB}_VID&000105D6_PID&000A\A&24C9D853&0&AABBCCDDEEFF_C00000000"),
     ]
     with patch.object(detector, "check_bluetooth_radio_enabled", return_value=(True, "Active")), \
          patch.object(detector, "get_bluetooth_classic_devices", return_value=[]), \
@@ -306,3 +306,90 @@ def test_auto_recovery_handles_bluetooth_off_then_on_and_port_change(tmp_path, m
         assert ctrl.reconnect_count > prev_reconnects
         assert state.minitoo_connected is True
         ctrl.stop()
+
+
+def test_fix_connection_serializes_concurrent_calls(tmp_path, monkeypatch):
+    """Overlapping fix_connection() calls must never probe COM ports concurrently."""
+    import threading
+    monkeypatch.setenv("AI_DESK_DATA_DIR", str(tmp_path))
+    cfg = DashboardConfig(target_device="minitoo", minitoo_port="COM5")
+    state = engine.DashboardState(config=cfg)
+    ctrl = engine.MiniTooController(state=state, config=cfg)
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_bt_check():
+        entered.set()
+        release.wait(timeout=2.0)
+        return (False, "Bluetooth off")
+
+    results = {}
+
+    def first_call():
+        results["first"] = ctrl.fix_connection()
+
+    with patch.object(engine, "check_bluetooth_radio_enabled", side_effect=slow_bt_check):
+        t = threading.Thread(target=first_call)
+        t.start()
+        assert entered.wait(timeout=1.5)
+        second = ctrl.fix_connection()
+        release.set()
+        t.join(timeout=2.0)
+
+    assert second["ok"] is False
+    assert second["status"] == "IN_PROGRESS"
+    assert results["first"]["status"] == "BLUETOOTH_OFF"
+
+
+def test_keep_open_reuses_probed_serial_handle_without_reopen(tmp_path, monkeypatch):
+    """Verified probe handle is adopted directly by MiniTooInputAdapter without close->reopen."""
+    monkeypatch.setenv("AI_DESK_DATA_DIR", str(tmp_path))
+    cfg = DashboardConfig(target_device="minitoo", minitoo_port="COM5", last_selected_page="codex")
+    state = engine.DashboardState(config=cfg, initial_page="codex")
+    state.update_page("codex", PageData(page_id="codex", title="CODEX", badge="LIVE"))
+    ctrl = engine.MiniTooController(state=state, config=cfg)
+
+    probed_ser = _FakeSerial(respond=True)
+    with patch.object(engine, "check_bluetooth_radio_enabled", return_value=(True, "Active")), \
+         patch.object(engine, "diagnose_minitoo_bluetooth", return_value={
+             "bluetooth_enabled": True,
+             "status": "FOUND",
+             "port": "COM5",
+             "open_serial": probed_ser,
+             "summary": "Verified on COM5",
+             "instructions": "",
+             "needs_bt_settings": False,
+         }), \
+         patch.object(inputs.serial, "Serial", side_effect=AssertionError("Should NOT reopen serial port!")), \
+         patch.object(engine, "render_dashboard_page", return_value=Image.new("RGB", (160, 128), (0, 0, 0))), \
+         patch.object(ctrl.display, "show", return_value=True), \
+         patch.object(inputs.time, "sleep", return_value=None), \
+         patch.object(engine.time, "sleep", return_value=None):
+        res = ctrl.fix_connection()
+
+    assert res["ok"] is True
+    assert ctrl._adapter is not None
+    assert ctrl._adapter.ser is probed_ser
+    assert ctrl.probe_for_setup() == ("FOUND", "COM5")
+    assert ctrl.force_channel_5() is True
+    ctrl.release_connection()
+    assert probed_ser.is_open is False
+
+
+def test_fresh_install_hides_unconfigured_remote_gpu_and_personal_services(tmp_path):
+    """Fresh installs must not probe SSH 'dgx' or personal homelab services by default."""
+    from collectors import DgxSparkCollector, ServicesCollector
+    cfg = DashboardConfig()
+    assert cfg.dgx_host == ""
+    assert cfg.ditoo_mac == ""
+
+    dgx_page = DgxSparkCollector(host=cfg.dgx_host).collect()
+    assert dgx_page.badge == "NOT CONFIGURED"
+    assert dgx_page.is_offline is True
+
+    cache = tmp_path / "srv.json"
+    srv_page = ServicesCollector(dgx_host=cfg.dgx_host, cache_file=str(cache)).collect()
+    names = [it["name"].upper() for it in (srv_page.items_list or [])]
+    for personal in ("FORGE3D", "HERMES", "COMFY", "DGX"):
+        assert all(personal not in n for n in names)

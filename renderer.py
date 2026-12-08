@@ -247,7 +247,7 @@ def render_dashboard_page(
     # PATH B: CODING STATUS PAGE
     elif p_id == "coding":
         draw.text((8, 25), "REPO", fill=(130, 145, 170), font=fonts["label"])
-        repo_val = page.primary_metric.value if page.primary_metric else "hedgefly"
+        repo_val = page.primary_metric.value if page.primary_metric else "Workspace"
         draw.text((8, 36), repo_val[:16], fill=(55, 195, 245), font=fonts["value"])
 
         draw.text((8, 52), "BRANCH", fill=(130, 145, 170), font=fonts["label"])
@@ -261,7 +261,7 @@ def render_dashboard_page(
         draw.text((68, 63), state_val[:8], fill=state_color, font=fonts["value"])
 
         draw.text((8, 79), "MODEL", fill=(130, 145, 170), font=fonts["label"])
-        model_val = page.extra_metrics[0].value if page.extra_metrics else "GPT-5.6"
+        model_val = page.extra_metrics[0].value if page.extra_metrics else "N/A"
         draw.text((8, 90), model_val[:16], fill=(185, 140, 255), font=fonts["value"])
 
     # PATH C: LOCAL PC PAGE

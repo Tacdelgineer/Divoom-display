@@ -1,30 +1,44 @@
 ==============================================================================
-AI Desk Dashboard - v0.1.0 Early Preview
+AI Desk Dashboard — v1.0.0 (Windows 64-bit)
 ==============================================================================
 
-Welcome to AI Desk Dashboard!
+"I turned a tiny Bluetooth speaker into a physical dashboard for my AI agents,
+ markets, and computers."
 
 Quick Start:
-1. Double-click "AI Desk Dashboard.exe" to launch.
-2. If using the physical Divoom MiniToo hardware:
-   - Turn on MiniToo.
-   - Pair with Windows via Bluetooth Settings (Settings > Bluetooth & devices).
-   - Launch AI Desk Dashboard.
-   - The device will be detected automatically and locked into Channel 5.
-3. If using desktop-only mode:
-   - No hardware is needed! The desktop companion runs standalone.
-4. Click the GEAR icon on the top-right of the desktop window to configure:
-   - Enabled / disabled dashboard pages
-   - Page rotation order and speed
-   - Remote DGX host or IP
-   - Windows autostart
+1. Extract this archive to any folder and run "AI Desk Dashboard.exe".
+   Note: This open-source release is currently unsigned. If Windows SmartScreen
+   appears on first launch, click "More info" -> "Run anyway".
 
-Troubleshooting:
-- Startup logs are stored in:
-  %APPDATA%\AiDeskDashboard\launch.log
-- Settings are saved in:
-  %APPDATA%\AiDeskDashboard\config.json
+2. Optional — Connect a physical Divoom MiniToo (160x128 IPS LCD):
+   - Disconnect MiniToo from your phone's Bluetooth if currently connected.
+   - Open Windows Settings -> Bluetooth & devices -> Add device -> Bluetooth.
+   - Pair "Divoom MiniToo-Audio" (Bluetooth Classic creates the outgoing SPP
+     COM port; pairing only "Divoom MiniToo-App" BLE is not sufficient).
+   - Launch AI Desk Dashboard. It automatically detects the outgoing SPP COM
+     port, verifies the Divoom handshake, enters Channel 5, and mirrors pages.
+   - Click any KPI card, watchlist row, or page in the right-hand MiniToo
+     Inspector — or turn the physical rotary knob — to switch pages.
+   - If Bluetooth drops or Windows changes the COM port, click "Fix connection"
+     in the MiniToo Inspector.
 
-Repository & Source Code:
+3. Desktop-Only Mode (No Hardware Required):
+   - Choose "No physical display" during first-run setup or switch to "Desktop"
+     in the top bar. The MiniToo Inspector collapses automatically.
+
+Integrations & Data Notes:
+- OpenAI Codex & Google Gemini/Antigravity: Live remaining % quotas when signed
+  into their local CLIs.
+- Anthropic Claude: Local account diagnostics (masked email, plan, auth type).
+  Quota percentages are currently unavailable (Claude Code CLI does not expose
+  a local quota API).
+- Crypto, US Equities & Polymarket: Public read-only feeds (zero API keys).
+- Remote GPU Node (optional): Configure an SSH host in Settings.
+
+Files & Logs:
+- Settings: %APPDATA%\AiDeskDashboard\config.json (never stores secrets/tokens)
+- Logs:     %APPDATA%\AiDeskDashboard\launch.log
+
+Repository & Releases:
 https://github.com/Tacdelgineer/Divoom-display
 ==============================================================================

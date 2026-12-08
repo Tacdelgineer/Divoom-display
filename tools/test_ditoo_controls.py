@@ -8,7 +8,7 @@ import asyncio
 import sys
 from bleak import BleakClient
 
-BLE_ADDRESS = "00:00:00:00:00:00"
+BLE_ADDRESS = "AA:BB:CC:DD:EE:FF"
 BLE_CHAR_RX = "49535343-1e4d-4bd9-ba61-23c647249616"
 BLE_CHAR_TX = "49535343-8841-43f4-a8d4-ecbe34729bb3"
 

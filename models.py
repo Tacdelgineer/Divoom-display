@@ -146,7 +146,7 @@ class ClaudeAccountProfile:
     """Isolated Claude account profile model supporting multiple accounts."""
     id: str                         # "personal", "secondary", etc.
     user_label: str                 # User-defined display label (e.g. "Personal", "Work")
-    account_identity_masked: str    # Anonymized email (e.g. "no***@gmail.com")
+    account_identity_masked: str    # Anonymized email (e.g. "de***@example.com")
     plan: str                       # "Claude Pro", "Free", etc.
     auth_type: str                  # "Subscription (OAuth)", "API Key", etc.
     status_text: str = "READY"      # "ACTIVE", "READY", "UNAVAILABLE"

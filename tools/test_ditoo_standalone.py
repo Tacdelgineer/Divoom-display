@@ -16,7 +16,7 @@ from src.devices.ditoo import (
     BLE_CHAR_RX,
 )
 
-PREV_ADDRESS = "00:00:00:00:00:00"
+PREV_ADDRESS = "AA:BB:CC:DD:EE:FF"
 
 async def run_diagnostic():
     print("[1/6] Scanning for Bluetooth Low Energy peripherals (timeout=5s)...")

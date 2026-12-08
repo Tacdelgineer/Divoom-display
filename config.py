@@ -127,7 +127,7 @@ class DashboardConfig:
     last_selected_page: str = "btc"
     start_with_windows: bool = False
     launch_minimized: bool = False
-    dgx_host: str = "dgx"
+    dgx_host: str = ""
     coding_repo_path: str = "."
     window_x: Optional[int] = None
     window_y: Optional[int] = None
@@ -164,11 +164,16 @@ class DashboardConfig:
         {"id": "secondary", "user_label": "Secondary", "config_dir": os.path.expanduser("~/.claude-secondary")},
     ])
 
+    # Option B Modern Developer Dashboard layout state
+    sidebar_collapsed: bool = False
+    inspector_collapsed: bool = False
+    active_nav: str = "overview"
+
     # Ditoo 16x16 Hardware Display Configuration
     target_device: str = "auto"  # "minitoo", "ditoo", "dual", "desktop", "auto"
     last_successful_device: Optional[str] = None
     stock_mode: str = "market_cap"  # "market_cap", "volatile"
-    ditoo_mac: str = "00:00:00:00:00:00"
+    ditoo_mac: str = ""
     ditoo_port: str = "AUTO"
     ditoo_auto_connect: bool = True
     ditoo_auto_rotation: bool = True
@@ -255,6 +260,10 @@ class DashboardConfig:
             self.rotation_interval = 1.0
         elif self.rotation_interval > 300.0:
             self.rotation_interval = 300.0
+
+        # Validate Option B navigation tab
+        if self.active_nav not in ("overview", "ai", "markets", "system", "creator", "settings"):
+            self.active_nav = "overview"
 
         # Validate Milestone 14 High-DPI & Creator properties
         if self.ui_scale not in ("AUTO", "100%", "125%", "150%", "175%", "200%"):
@@ -440,7 +449,7 @@ class DashboardConfig:
             last_selected_page=data.get("last_selected_page", "btc"),
             start_with_windows=bool(data.get("start_with_windows", False)),
             launch_minimized=bool(data.get("launch_minimized", False)),
-            dgx_host=data.get("dgx_host", "dgx"),
+            dgx_host=data.get("dgx_host", ""),
             coding_repo_path=data.get("coding_repo_path", "."),
             window_x=data.get("window_x"),
             window_y=data.get("window_y"),
@@ -468,10 +477,13 @@ class DashboardConfig:
                 {"id": "personal", "user_label": "Personal", "config_dir": os.path.expanduser("~/.claude")},
                 {"id": "secondary", "user_label": "Secondary", "config_dir": os.path.expanduser("~/.claude-secondary")},
             ]),
+            sidebar_collapsed=bool(data.get("sidebar_collapsed", False)),
+            inspector_collapsed=bool(data.get("inspector_collapsed", False)),
+            active_nav=data.get("active_nav", "overview"),
             target_device=data.get("target_device", "auto"),
             last_successful_device=data.get("last_successful_device", None),
             stock_mode=data.get("stock_mode", "market_cap"),
-            ditoo_mac=data.get("ditoo_mac", "00:00:00:00:00:00"),
+            ditoo_mac=data.get("ditoo_mac", ""),
             ditoo_port=data.get("ditoo_port", "AUTO"),
             ditoo_auto_connect=bool(data.get("ditoo_auto_connect", True)),
             ditoo_auto_rotation=bool(data.get("ditoo_auto_rotation", True)),

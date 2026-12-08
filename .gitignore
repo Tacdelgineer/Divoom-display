@@ -17,6 +17,8 @@ ENV/
 build/
 dist/
 *.spec
+release/*.exe
+release/*.zip
 
 # Local and remote caches
 .*_cache.json

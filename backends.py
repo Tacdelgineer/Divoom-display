@@ -318,7 +318,7 @@ class DitooDisplay(DisplayBackend):
     Divoom Ditoo / Ditoo Plus 16x16 physical display backend over BLE GATT or SPP.
     """
 
-    def __init__(self, ble_address: str = "00:00:00:00:00:00", port: Optional[str] = None):
+    def __init__(self, ble_address: str = "", port: Optional[str] = None):
         self.ble_address = ble_address
         self.port = port
         self._device = None
@@ -368,7 +368,7 @@ def get_display_backend(name: str = "minitoo", **kwargs) -> DisplayBackend:
         return MiniTooDisplay(port=kwargs.get("port"))
     elif normalized in ("ditoo", "ditoo_16", "ditoo_plus"):
         return DitooDisplay(
-            ble_address=kwargs.get("ble_address", "00:00:00:00:00:00"),
+            ble_address=kwargs.get("ble_address", ""),
             port=kwargs.get("port")
         )
     elif normalized in ("preview", "desktop", "desktop_preview"):

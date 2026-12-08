@@ -8,7 +8,7 @@ This document details the reverse-engineered hardware architecture, transport pr
 
 ### A. Bluetooth Low Energy (Control & Pixel Streaming)
 - **Advertised Device Name:** `DitooPro-Light` (or `Ditoo-Light`)
-- **BLE MAC Address:** `00:00:00:00:00:00`
+- **BLE MAC Address:** `AA:BB:CC:DD:EE:FF`
 - **Signal Strength:** ~ -80 dBm
 - **Primary Service:** Microchip ISSC Transparent UART (`49535343-fe7d-4ae5-8fa9-9fafd205e455`)
 - **ATT MTU:** Negotiated up to 527 bytes
@@ -108,7 +108,7 @@ The proof-of-life sequence validates full end-to-end transport:
   - Vintage pull lever / joystick
   - Side power button & volume buttons
 - **GATT Notification Audit:**
-  - An active hardware audit was conducted using `tools/test_ditoo_controls.py` by subscribing to notifications on the BLE Transparent UART RX characteristic (`49535343-1e4d-4bd9-ba61-23c647249616`) on physical hardware (`00:00:00:00:00:00`).
+  - An active hardware audit was conducted using `tools/test_ditoo_controls.py` by subscribing to notifications on the BLE Transparent UART RX characteristic (`49535343-1e4d-4bd9-ba61-23c647249616`) on physical hardware (`AA:BB:CC:DD:EE:FF`).
   - Key presses and lever actions were executed while monitoring the notification stream.
 - **Finding:**
   - **Zero notification packets** are emitted over BLE UART during physical keyboard or lever events.
@@ -130,7 +130,7 @@ The proof-of-life sequence validates full end-to-end transport:
 
 - The application communicates **exclusively** with the Bluetooth Low Energy endpoint:
   - Advertised name: `DitooPro-Light`
-  - MAC address: `00:00:00:00:00:00`
+  - MAC address: `AA:BB:CC:DD:EE:FF`
   - Service: ISSC Transparent UART (`49535343-fe7d-4ae5-8fa9-9fafd205e455`)
 - The Bluetooth Classic audio endpoint `DitooPro-Audio` is **never** accessed, selected, or routed. Windows Default Audio Device settings and routing remain 100% untouched.
 

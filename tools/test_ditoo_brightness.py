@@ -6,7 +6,7 @@ from bleak import BleakClient
 from src.devices.ditoo import frame_spp
 
 async def main():
-    client = BleakClient("00:00:00:00:00:00", timeout=8.0)
+    client = BleakClient("AA:BB:CC:DD:EE:FF", timeout=8.0)
     await client.connect()
     print("Connected!")
     # Test brightness 100%

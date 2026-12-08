@@ -486,10 +486,15 @@ class MiniTooController:
         self._last_cycle_time: float = time.time()
         self._last_user_interaction: float = time.time()
 
-        # Thread synchronization & recovery state
-        self._conn_lock = threading.RLock()
+        # Thread synchronization & single-owner serial recovery state
+        self._serial_lock = threading.RLock()
+        self._conn_lock = self._serial_lock  # backwards-compatible alias
+        self._recovery_lock = threading.Lock()
         self._wake_event = threading.Event()
         self._fixing_event = threading.Event()
+        self._run_parked = threading.Event()
+        self._run_parked.set()
+        self._reconnect_requested = False
         self.last_diagnosis: Optional[Dict[str, Any]] = None
 
         # Diagnostics & Error Tracking
@@ -567,20 +572,74 @@ class MiniTooController:
         self._wake_event.set()
         return True
 
-    def release_connection(self) -> None:
-        """Thread-safely close and release any held serial handle."""
-        with self._conn_lock:
+    def release_connection(self) -> bool:
+        """Thread-safely close and release any held serial handle. Returns True if a handle was open."""
+        had_open = False
+        with self._serial_lock:
             if self._adapter is not None:
+                had_open = bool(self._adapter.ser and getattr(self._adapter.ser, "is_open", False))
                 try:
                     self._adapter.close()
                 except Exception:
                     pass
                 self._adapter = None
+        return had_open
 
     def trigger_reconnect(self):
-        """Force an immediate reconnect cycle."""
-        self.release_connection()
+        """Request a clean reconnect cycle on the controller thread (never rips handle out mid-write)."""
+        self._reconnect_requested = True
         self._wake_event.set()
+
+    def force_channel_5(self) -> bool:
+        """Thread-safely re-enter Custom/DIY Channel 5 under the serial owner lock."""
+        with self._serial_lock:
+            if not self._adapter or not self._adapter.ser or not self._adapter.ser.is_open:
+                return False
+            try:
+                ok = self._adapter.set_channel(5)
+                if ok:
+                    self._force_push = True
+                    self._wake_event.set()
+                return ok
+            except Exception as e:
+                self.last_error = str(e)
+                self.last_error_time = time.time()
+                return False
+
+    def probe_for_setup(self) -> Tuple[str, Optional[str]]:
+        """
+        Safely check MiniToo availability for the First-Run Wizard without racing
+        with the background controller thread.
+        """
+        with self._serial_lock:
+            if self._adapter and self._adapter.ser and self._adapter.ser.is_open and self.port:
+                return ("FOUND", self.port)
+
+        if not self._recovery_lock.acquire(blocking=False):
+            return ("RECONNECTING", self.port)
+        self._fixing_event.set()
+        self._wake_event.set()
+        try:
+            self._run_parked.wait(timeout=3.0)
+            with self._serial_lock:
+                if self._adapter and self._adapter.ser and self._adapter.ser.is_open and self.port:
+                    return ("FOUND", self.port)
+                diag = diagnose_minitoo_bluetooth(self.config.minitoo_port)
+                self.last_diagnosis = diag
+                st = diag["status"]
+                if st == "FOUND" and diag.get("port"):
+                    return ("FOUND", diag["port"])
+                if st == "BLUETOOTH_OFF":
+                    return ("BLUETOOTH OFF", None)
+                if st in ("BLE_ONLY_PAIRED", "PAIRING_REQUIRED"):
+                    return ("PAIRING REQUIRED", None)
+                if st == "PORT_BUSY":
+                    return ("PORT BUSY", diag.get("busy_port"))
+                return ("NOT FOUND", None)
+        finally:
+            self._fixing_event.clear()
+            self._wake_event.set()
+            self._recovery_lock.release()
 
     def _persist_detected_port(self, detected_port: str) -> None:
         """Update stale hardcoded COM port in config when a new valid port is discovered."""
@@ -601,14 +660,31 @@ class MiniTooController:
                 self._wake_event.clear()
                 break
 
+    def _diagnose_keep_open(self) -> Dict[str, Any]:
+        """Call diagnose_minitoo_bluetooth requesting an open handle when supported."""
+        try:
+            return diagnose_minitoo_bluetooth(self.config.minitoo_port, keep_open=True)
+        except TypeError:
+            # Backwards compatibility when unit tests monkeypatch a 1-arg mock
+            return diagnose_minitoo_bluetooth(self.config.minitoo_port)
+
+    @staticmethod
+    def _close_stray_handle(ser: Any) -> None:
+        if ser is not None:
+            try:
+                if getattr(ser, "is_open", False):
+                    ser.close()
+            except Exception:
+                pass
+
     def fix_connection(self, progress_cb: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
         """
-        Guided one-click recovery workflow for the physical MiniToo:
-        1. Check whether Windows Bluetooth is enabled.
-        2. Release any stale serial handles.
-        3. Rediscover the MiniToo and its current outgoing SPP COM port.
-        4. Reconnect, verify SPP handshake, and reinitialize Channel 5.
-        5. Resend the currently selected dashboard page.
+        Guided one-click recovery workflow for the physical MiniToo (strictly serialized):
+        1. Acquire exclusive recovery lock & wait for background thread to park.
+        2. Check whether Windows Bluetooth is enabled.
+        3. Release any stale serial handles (with RFCOMM teardown settle if a handle was open).
+        4. Rediscover the MiniToo and keep the verified outgoing SPP handle open.
+        5. Reinitialize Channel 5 and resend the currently selected dashboard page.
         6. Verify live communication before reporting success.
         """
         def _progress(msg: str) -> None:
@@ -618,9 +694,22 @@ class MiniTooController:
                 except Exception:
                     pass
 
+        if not self._recovery_lock.acquire(blocking=False):
+            return {
+                "ok": False,
+                "status": "IN_PROGRESS",
+                "port": self.port,
+                "summary": "Connection recovery is already running.",
+                "instructions": "Wait a moment for the active recovery attempt to finish.",
+                "needs_bt_settings": False,
+            }
+
         self._fixing_event.set()
         self._wake_event.set()
         try:
+            # Ensure background loop is parked so no concurrent probe/I/O touches COM ports
+            self._run_parked.wait(timeout=3.5)
+
             # 1. Check Bluetooth radio
             _progress("Checking Windows Bluetooth status...")
             bt_on, bt_detail = check_bluetooth_radio_enabled()
@@ -635,7 +724,7 @@ class MiniTooController:
                     "instructions": (
                         "1. Turn Bluetooth ON in Windows Settings.\n"
                         "2. Ensure your MiniToo is powered on.\n"
-                        "3. Click [ FIX CONNECTION ] again."
+                        "3. Click Fix connection again."
                     ),
                     "needs_bt_settings": True,
                 }
@@ -644,44 +733,47 @@ class MiniTooController:
                 self.last_error_time = time.time()
                 return res
 
-            # 2. Release stale serial handles
-            _progress("Releasing stale serial connections...")
-            self.release_connection()
-            time.sleep(0.3)
+            with self._serial_lock:
+                # 2. Release stale serial handles cleanly
+                _progress("Releasing stale serial connections...")
+                had_open = self.release_connection()
+                if had_open:
+                    time.sleep(0.45)
 
-            # 3. Rediscover MiniToo and verify outgoing SPP COM port
-            _progress("Scanning for MiniToo Bluetooth SPP COM port...")
-            diag = diagnose_minitoo_bluetooth(self.config.minitoo_port)
-            self.last_diagnosis = diag
+                # 3. Rediscover MiniToo and verify outgoing SPP COM port (keeping handle open)
+                _progress("Scanning for MiniToo Bluetooth SPP COM port...")
+                diag = self._diagnose_keep_open()
+                self.last_diagnosis = diag
 
-            if diag["status"] != "FOUND" or not diag.get("port"):
-                st = diag["status"]
-                if st == "BLUETOOTH_OFF":
-                    badge, text = "BLUETOOTH OFF", "MINITOO ○ BLUETOOTH OFF"
-                elif st in ("BLE_ONLY_PAIRED", "PAIRING_REQUIRED"):
-                    badge, text = "PAIRING REQUIRED", "MINITOO ○ PAIRING REQUIRED (Bluetooth Settings)"
-                elif st == "PORT_BUSY":
-                    badge, text = "PORT BUSY", f"MINITOO ○ PORT BUSY ({diag.get('busy_port')})"
-                else:
-                    badge, text = "NOT FOUND", "MINITOO ○ NOT FOUND"
-                self.state.set_minitoo_status(False, text, badge)
-                self.last_error = diag.get("summary") or st
-                self.last_error_time = time.time()
-                return {
-                    "ok": False,
-                    "status": st,
-                    "port": None,
-                    "summary": diag.get("summary", "MiniToo not found."),
-                    "instructions": diag.get("instructions", ""),
-                    "needs_bt_settings": bool(diag.get("needs_bt_settings", False)),
-                }
+                if diag["status"] != "FOUND" or not diag.get("port"):
+                    self._close_stray_handle(diag.get("open_serial"))
+                    st = diag["status"]
+                    if st == "BLUETOOTH_OFF":
+                        badge, text = "BLUETOOTH OFF", "MINITOO ○ BLUETOOTH OFF"
+                    elif st in ("BLE_ONLY_PAIRED", "PAIRING_REQUIRED"):
+                        badge, text = "PAIRING REQUIRED", "MINITOO ○ PAIRING REQUIRED (Bluetooth Settings)"
+                    elif st == "PORT_BUSY":
+                        badge, text = "PORT BUSY", f"MINITOO ○ PORT BUSY ({diag.get('busy_port')})"
+                    else:
+                        badge, text = "NOT FOUND", "MINITOO ○ NOT FOUND"
+                    self.state.set_minitoo_status(False, text, badge)
+                    self.last_error = diag.get("summary") or st
+                    self.last_error_time = time.time()
+                    return {
+                        "ok": False,
+                        "status": st,
+                        "port": None,
+                        "summary": diag.get("summary", "MiniToo not found."),
+                        "instructions": diag.get("instructions", ""),
+                        "needs_bt_settings": bool(diag.get("needs_bt_settings", False)),
+                    }
 
-            detected_port = diag["port"]
-            self._persist_detected_port(detected_port)
+                detected_port = diag["port"]
+                open_ser = diag.get("open_serial")
+                self._persist_detected_port(detected_port)
 
-            # 4. Reconnect & reinitialize communication
-            _progress(f"Connecting to {detected_port} and initializing Channel 5...")
-            with self._conn_lock:
+                # 4. Reconnect & reinitialize communication (reusing verified open_ser)
+                _progress(f"Connecting to {detected_port} and initializing Channel 5...")
                 self.port = detected_port
                 self.display.port = detected_port
                 self.state.set_minitoo_status(False, f"MINITOO ○ CONNECTING ({detected_port})...", "CONNECTING")
@@ -692,13 +784,18 @@ class MiniTooController:
                         knob_enabled=getattr(self.config, "minitoo_knob_enabled", True),
                         poll_rate=getattr(self.config, "minitoo_poll_rate", "AUTO"),
                         bt_mode=getattr(self.config, "minitoo_bt_mode", "NORMAL"),
+                        existing_ser=open_ser,
                     )
                 except Exception as e:
+                    self._close_stray_handle(open_ser)
                     adapter = None
                     self.last_error = str(e)
                     self.last_error_time = time.time()
 
                 if not adapter or not adapter.ser or not adapter.ser.is_open:
+                    if adapter and adapter.last_error:
+                        self.last_error = adapter.last_error
+                        self.last_error_time = time.time()
                     self.state.set_minitoo_status(False, f"MINITOO ○ RECONNECTING ({detected_port})", "RECONNECTING")
                     return {
                         "ok": False,
@@ -707,7 +804,7 @@ class MiniTooController:
                         "summary": f"Found {detected_port}, but SPP handshake failed.",
                         "instructions": (
                             "1. Confirm MiniToo is powered on and not connected to your phone.\n"
-                            "2. Wait 2 seconds and click [ FIX CONNECTION ] again."
+                            "2. Wait 2 seconds and click Fix connection again."
                         ),
                         "needs_bt_settings": False,
                     }
@@ -715,8 +812,9 @@ class MiniTooController:
                 self._adapter = adapter
                 self._last_sent_bytes = None
                 self._force_push = True
+                self._reconnect_requested = False
 
-                # Ensure active page is valid & resend it immediately
+                # Preserve currently selected dashboard page
                 active_pages = self.config.get_active_pages()
                 page_id = self.state.minitoo_active_page
                 if active_pages and page_id not in active_pages:
@@ -762,7 +860,7 @@ class MiniTooController:
                         "summary": f"Opened {detected_port}, but MiniToo did not confirm the dashboard frame.",
                         "instructions": (
                             "1. Check if MiniToo is still powered on and disconnected from your phone.\n"
-                            "2. Click [ FIX CONNECTION ] again."
+                            "2. Click Fix connection again."
                         ),
                         "needs_bt_settings": False,
                     }
@@ -785,6 +883,7 @@ class MiniTooController:
         finally:
             self._fixing_event.clear()
             self._wake_event.set()
+            self._recovery_lock.release()
 
     def update_config(self, config: DashboardConfig):
         port_changed = (config.minitoo_port != self.config.minitoo_port)
@@ -804,7 +903,7 @@ class MiniTooController:
                 )
 
         if port_changed:
-            self.release_connection()
+            self._reconnect_requested = True
         self._wake_event.set()
 
     def start(self):
@@ -818,9 +917,10 @@ class MiniTooController:
     def stop(self):
         self._running = False
         self._wake_event.set()
-        self.release_connection()
         if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=1.5)
+            self._thread.join(timeout=2.5)
+        self.release_connection()
+        self._run_parked.set()
 
     def push_page(self, page_id: str):
         """Immediately switch MiniToo to a requested page (e.g. from Desktop Card click)."""
@@ -844,208 +944,247 @@ class MiniTooController:
         last_bt_enabled: Optional[bool] = None
         last_port_set: Optional[Tuple[str, ...]] = None
 
-        while self._running:
-            # Yield cleanly while an interactive Fix Connection is running
-            if self._fixing_event.is_set():
-                time.sleep(0.1)
-                continue
-
-            # Check if desktop-only mode is selected
-            if not self.config.hardware_enabled("minitoo"):
-                self.release_connection()
-                self.state.set_minitoo_status(False, "MINITOO ○ NOT SELECTED", "OFFLINE")
-                self._sleep_interruptible(1.5)
-                continue
-
-            # Check if fix_connection() already established a live adapter
-            already_connected = False
-            with self._conn_lock:
-                if self._adapter and self._adapter.ser and self._adapter.ser.is_open:
-                    already_connected = True
-
-            if not already_connected:
-                # Track Bluetooth & COM port changes to reset backoff immediately
-                try:
-                    cur_ports = tuple(sorted(p["device"] for p in get_all_com_ports()))
-                    if last_port_set is not None and cur_ports != last_port_set:
-                        backoff_idx = 0
-                    last_port_set = cur_ports
-                except Exception:
-                    pass
-
-                # 1. Port Detection & Resolution
-                from lifecycle import record_event
-                record_event("minitoo_discovery")
-                diag = diagnose_minitoo_bluetooth(self.config.minitoo_port)
-                self.last_diagnosis = diag
-
-                bt_now = diag.get("bluetooth_enabled")
-                if last_bt_enabled is False and bt_now is True:
-                    # Bluetooth was switched back ON — reset backoff immediately
-                    backoff_idx = 0
-                last_bt_enabled = bt_now
-
-                st = diag["status"]
-                detected_port = diag.get("port")
-
-                if st != "FOUND" or not detected_port:
-                    delay = self.BACKOFF_STEPS[min(backoff_idx, len(self.BACKOFF_STEPS) - 1)]
-                    backoff_idx += 1
-                    if st == "BLUETOOTH_OFF":
-                        self.state.set_minitoo_status(False, "MINITOO ○ BLUETOOTH OFF", "BLUETOOTH OFF")
-                    elif st in ("BLE_ONLY_PAIRED", "PAIRING_REQUIRED"):
-                        self.state.set_minitoo_status(
-                            False,
-                            "MINITOO ○ PAIRING REQUIRED (Bluetooth Settings)",
-                            "PAIRING REQUIRED",
-                        )
-                    elif st == "PORT_BUSY":
-                        self.state.set_minitoo_status(
-                            False,
-                            f"MINITOO ○ PORT BUSY ({diag.get('busy_port')})",
-                            "PORT BUSY",
-                        )
-                    else:
-                        self.state.set_minitoo_status(False, "MINITOO ○ NOT FOUND", "NOT FOUND")
-                    self._sleep_interruptible(delay)
-                    continue
-
-                self._persist_detected_port(detected_port)
-                self.port = detected_port
-                self.display.port = detected_port
-
-                # 2. Connection Phase
-                self.state.set_minitoo_status(False, f"MINITOO ○ CONNECTING ({self.port})...", "CONNECTING")
-                with self._conn_lock:
-                    try:
-                        self._adapter = MiniTooInputAdapter(
-                            port=self.port,
-                            display=self.display,
-                            knob_enabled=getattr(self.config, "minitoo_knob_enabled", True),
-                            poll_rate=getattr(self.config, "minitoo_poll_rate", "AUTO"),
-                            bt_mode=getattr(self.config, "minitoo_bt_mode", "NORMAL"),
-                        )
-                    except Exception as e:
-                        self._adapter = None
-                        self.last_error = str(e)
-                        self.last_error_time = time.time()
-
-                    adapter_open = bool(self._adapter and self._adapter.ser and self._adapter.ser.is_open)
-
-                if not adapter_open:
-                    delay = self.BACKOFF_STEPS[min(backoff_idx, len(self.BACKOFF_STEPS) - 1)]
-                    self.state.set_minitoo_status(False, f"MINITOO ○ RECONNECTING ({int(delay)}s)", "RECONNECTING")
-                    backoff_idx += 1
-                    self._sleep_interruptible(delay)
-                    continue
-
-                # Connection Succeeded!
-                backoff_idx = 0
-                self.reconnect_count += 1
-                self.last_error = None
-                self.state.set_minitoo_status(True, f"MINITOO ● CONNECTED ({self.port})", "CONNECTED")
-                self.config.last_successful_device = "minitoo"
-                self.config.save()
-                self._last_sent_bytes = None
-                self._force_push = True
-
-                # Ensure last selected page is pushed
-                active_pages = self.config.get_active_pages()
-                if self.config.last_selected_page in active_pages:
-                    self.state.minitoo_active_page = self.config.last_selected_page
-                elif active_pages:
-                    self.state.minitoo_active_page = active_pages[0]
-
-            # 3. Connected Operational Loop
-            backoff_idx = 0
-            last_channel_check = time.time()
-            last_frame_sent_time = 0.0
-            self._last_cycle_time = time.time()
-
-            try:
-                while self._running and not self._fixing_event.is_set():
-                    if not self.config.hardware_enabled("minitoo"):
-                        self.release_connection()
-                        break
-
-                    with self._conn_lock:
-                        adapter = self._adapter
-                    if not adapter or not adapter.ser or not adapter.ser.is_open:
-                        break
-
-                    now = time.time()
-                    active_pages = self.config.get_active_pages()
-
-                    # Channel drift check: 60s in NORMAL, 120s in LOW_INTERFERENCE (no redundant 15s heartbeats)
-                    channel_check_interval = 120.0 if getattr(self.config, "minitoo_bt_mode", "NORMAL") == "LOW_INTERFERENCE" else 60.0
-                    if now - last_channel_check >= channel_check_interval:
-                        last_channel_check = now
-                        ch = adapter.query_channel()
-                        if ch is not None and ch != 5:
-                            print(f"[MINITOO] Channel drift detected (current: {ch}). Re-entering Custom/DIY Channel 5...")
-                            adapter.set_channel(5)
-                            self._force_push = True
-
-                    # Auto-cycle check
-                    if self.config.auto_cycle and len(active_pages) > 1:
-                        if now - self._last_cycle_time >= self.config.rotation_interval and now - self._last_user_interaction >= 8.0:
-                            cur_p = self.state.minitoo_active_page
-                            cur_idx = active_pages.index(cur_p) if cur_p in active_pages else 0
-                            next_p = active_pages[(cur_idx + 1) % len(active_pages)]
-                            self.state.minitoo_active_page = next_p
-                            self._last_cycle_time = now
-                            self._force_push = True
-
-                    # Check physical controls (Knob / Volume buttons)
-                    event = adapter.poll_event()
-                    if event == InputEvent.NEXT_PAGE:
-                        cur_p = self.state.minitoo_active_page
-                        cur_idx = active_pages.index(cur_p) if cur_p in active_pages else 0
-                        next_p = active_pages[(cur_idx + 1) % len(active_pages)]
-                        print(f"[MINITOO] Hardware NEXT -> {next_p.upper()}")
-                        self.state.minitoo_active_page = next_p
-                        self._last_user_interaction = now
-                        self._force_push = True
-
-                    elif event == InputEvent.PREV_PAGE:
-                        cur_p = self.state.minitoo_active_page
-                        cur_idx = active_pages.index(cur_p) if cur_p in active_pages else 0
-                        prev_p = active_pages[(cur_idx - 1) % len(active_pages)]
-                        print(f"[MINITOO] Hardware PREV -> {prev_p.upper()}")
-                        self.state.minitoo_active_page = prev_p
-                        self._last_user_interaction = now
-                        self._force_push = True
-
-                    # Render and transmit frame if needed
-                    # In LOW_INTERFERENCE mode, throttle physical screen updates to min 3.0s unless forced
-                    is_low_int = (getattr(self.config, "minitoo_bt_mode", "NORMAL") == "LOW_INTERFERENCE")
-                    throttle_min = 3.0 if is_low_int else 0.5
-                    can_send = self._force_push or (now - last_frame_sent_time >= throttle_min)
-
-                    if can_send:
-                        img = self._render_active_frame()
-                        if img:
-                            # Frame diffing: never resend identical bytes
-                            frame_bytes = img.tobytes()
-                            if self._force_push or frame_bytes != self._last_sent_bytes:
-                                ok = self.display.show(img, ser=adapter.ser)
-                                if ok:
-                                    self._last_sent_bytes = frame_bytes
-                                    self._force_push = False
-                                    last_frame_sent_time = now
-                                    print(f"[MINITOO] Frame updated -> {self.state.minitoo_active_page.upper()}", flush=True)
-                                else:
-                                    raise serial.SerialException("Display stream failed")
-
+        try:
+            while self._running:
+                # Yield cleanly while an interactive Fix Connection / setup probe is running
+                if self._fixing_event.is_set():
+                    self._run_parked.set()
                     time.sleep(0.08)
+                    continue
 
-            except Exception as e:
-                self.last_error = str(e)
-                self.last_error_time = time.time()
-                print(f"[MINITOO] Disconnect detected: {e}")
-                self.release_connection()
-                self.state.set_minitoo_status(False, "MINITOO ○ RECONNECTING", "RECONNECTING")
-                self._sleep_interruptible(0.5)
+                # Check if desktop-only mode is selected
+                if not self.config.hardware_enabled("minitoo"):
+                    self.release_connection()
+                    self.state.set_minitoo_status(False, "MINITOO ○ NOT SELECTED", "OFFLINE")
+                    self._run_parked.set()
+                    self._sleep_interruptible(1.5)
+                    continue
+
+                # Handle deferred reconnect requests cleanly on the owner thread
+                if self._reconnect_requested:
+                    self._reconnect_requested = False
+                    had_open = self.release_connection()
+                    self.state.set_minitoo_status(False, "MINITOO ○ RECONNECTING", "RECONNECTING")
+                    if had_open:
+                        self._run_parked.set()
+                        self._sleep_interruptible(0.45)
+                        if self._fixing_event.is_set() or not self._running:
+                            continue
+
+                # Check if fix_connection() already established a live adapter
+                already_connected = False
+                with self._serial_lock:
+                    if self._adapter and self._adapter.ser and self._adapter.ser.is_open:
+                        already_connected = True
+
+                if not already_connected:
+                    self._run_parked.clear()
+                    # Track Bluetooth & COM port changes to reset backoff immediately
+                    try:
+                        cur_ports = tuple(sorted(p["device"] for p in get_all_com_ports()))
+                        if last_port_set is not None and cur_ports != last_port_set:
+                            backoff_idx = 0
+                        last_port_set = cur_ports
+                    except Exception:
+                        pass
+
+                    if self._fixing_event.is_set() or not self._running:
+                        self._run_parked.set()
+                        continue
+
+                    # 1. Port Detection & Resolution (under exclusive serial lock)
+                    from lifecycle import record_event
+                    record_event("minitoo_discovery")
+                    with self._serial_lock:
+                        if self._fixing_event.is_set() or not self._running:
+                            self._run_parked.set()
+                            continue
+                        diag = self._diagnose_keep_open()
+                        self.last_diagnosis = diag
+
+                        bt_now = diag.get("bluetooth_enabled")
+                        if last_bt_enabled is False and bt_now is True:
+                            backoff_idx = 0
+                        last_bt_enabled = bt_now
+
+                        st = diag["status"]
+                        detected_port = diag.get("port")
+                        open_ser = diag.get("open_serial")
+
+                        if st != "FOUND" or not detected_port:
+                            self._close_stray_handle(open_ser)
+                            delay = self.BACKOFF_STEPS[min(backoff_idx, len(self.BACKOFF_STEPS) - 1)]
+                            backoff_idx += 1
+                            if st == "BLUETOOTH_OFF":
+                                self.state.set_minitoo_status(False, "MINITOO ○ BLUETOOTH OFF", "BLUETOOTH OFF")
+                            elif st in ("BLE_ONLY_PAIRED", "PAIRING_REQUIRED"):
+                                self.state.set_minitoo_status(
+                                    False,
+                                    "MINITOO ○ PAIRING REQUIRED (Bluetooth Settings)",
+                                    "PAIRING REQUIRED",
+                                )
+                            elif st == "PORT_BUSY":
+                                self.state.set_minitoo_status(
+                                    False,
+                                    f"MINITOO ○ PORT BUSY ({diag.get('busy_port')})",
+                                    "PORT BUSY",
+                                )
+                            else:
+                                self.state.set_minitoo_status(False, "MINITOO ○ NOT FOUND", "NOT FOUND")
+                            adapter_open = False
+                        else:
+                            if self._fixing_event.is_set() or not self._running:
+                                self._close_stray_handle(open_ser)
+                                self._run_parked.set()
+                                continue
+
+                            self._persist_detected_port(detected_port)
+                            self.port = detected_port
+                            self.display.port = detected_port
+
+                            # 2. Connection Phase (reusing verified open_ser — zero close/reopen race)
+                            self.state.set_minitoo_status(False, f"MINITOO ○ CONNECTING ({self.port})...", "CONNECTING")
+                            try:
+                                self._adapter = MiniTooInputAdapter(
+                                    port=self.port,
+                                    display=self.display,
+                                    knob_enabled=getattr(self.config, "minitoo_knob_enabled", True),
+                                    poll_rate=getattr(self.config, "minitoo_poll_rate", "AUTO"),
+                                    bt_mode=getattr(self.config, "minitoo_bt_mode", "NORMAL"),
+                                    existing_ser=open_ser,
+                                )
+                            except Exception as e:
+                                self._close_stray_handle(open_ser)
+                                self._adapter = None
+                                self.last_error = str(e)
+                                self.last_error_time = time.time()
+
+                            adapter_open = bool(self._adapter and self._adapter.ser and self._adapter.ser.is_open)
+                            if not adapter_open and self._adapter and self._adapter.last_error:
+                                self.last_error = self._adapter.last_error
+                                self.last_error_time = time.time()
+                            delay = self.BACKOFF_STEPS[min(backoff_idx, len(self.BACKOFF_STEPS) - 1)]
+
+                    if not adapter_open:
+                        if st == "FOUND":
+                            self.state.set_minitoo_status(False, f"MINITOO ○ RECONNECTING ({int(delay)}s)", "RECONNECTING")
+                            backoff_idx += 1
+                        self._run_parked.set()
+                        self._sleep_interruptible(delay)
+                        continue
+
+                    # Connection Succeeded!
+                    backoff_idx = 0
+                    self.reconnect_count += 1
+                    self.last_error = None
+                    self.state.set_minitoo_status(True, f"MINITOO ● CONNECTED ({self.port})", "CONNECTED")
+                    self.config.last_successful_device = "minitoo"
+                    self.config.save()
+                    self._last_sent_bytes = None
+                    self._force_push = True
+
+                    # Preserve current active dashboard page across reconnects
+                    active_pages = self.config.get_active_pages()
+                    if self.state.minitoo_active_page in active_pages:
+                        pass
+                    elif self.config.last_selected_page in active_pages:
+                        self.state.minitoo_active_page = self.config.last_selected_page
+                    elif active_pages:
+                        self.state.minitoo_active_page = active_pages[0]
+
+                # 3. Connected Operational Loop
+                backoff_idx = 0
+                last_channel_check = time.time()
+                last_frame_sent_time = 0.0
+                self._last_cycle_time = time.time()
+
+                try:
+                    while self._running and not self._fixing_event.is_set() and not self._reconnect_requested:
+                        if not self.config.hardware_enabled("minitoo"):
+                            self.release_connection()
+                            break
+
+                        self._run_parked.clear()
+                        now = time.time()
+                        active_pages = self.config.get_active_pages()
+
+                        with self._serial_lock:
+                            adapter = self._adapter
+                            if not adapter or not adapter.ser or not adapter.ser.is_open:
+                                break
+
+                            # Channel drift check: 60s in NORMAL, 120s in LOW_INTERFERENCE
+                            channel_check_interval = 120.0 if getattr(self.config, "minitoo_bt_mode", "NORMAL") == "LOW_INTERFERENCE" else 60.0
+                            if now - last_channel_check >= channel_check_interval:
+                                last_channel_check = now
+                                ch = adapter.query_channel()
+                                if ch is not None and ch != 5:
+                                    print(f"[MINITOO] Channel drift detected (current: {ch}). Re-entering Custom/DIY Channel 5...")
+                                    adapter.set_channel(5)
+                                    self._force_push = True
+
+                            # Auto-cycle check
+                            if self.config.auto_cycle and len(active_pages) > 1:
+                                if now - self._last_cycle_time >= self.config.rotation_interval and now - self._last_user_interaction >= 8.0:
+                                    cur_p = self.state.minitoo_active_page
+                                    cur_idx = active_pages.index(cur_p) if cur_p in active_pages else 0
+                                    next_p = active_pages[(cur_idx + 1) % len(active_pages)]
+                                    self.state.minitoo_active_page = next_p
+                                    self._last_cycle_time = now
+                                    self._force_push = True
+
+                            # Check physical controls (Knob / Volume buttons)
+                            event = adapter.poll_event()
+                            if event == InputEvent.NEXT_PAGE and active_pages:
+                                cur_p = self.state.minitoo_active_page
+                                cur_idx = active_pages.index(cur_p) if cur_p in active_pages else 0
+                                next_p = active_pages[(cur_idx + 1) % len(active_pages)]
+                                print(f"[MINITOO] Hardware NEXT -> {next_p.upper()}")
+                                self.state.minitoo_active_page = next_p
+                                self._last_user_interaction = now
+                                self._force_push = True
+
+                            elif event == InputEvent.PREV_PAGE and active_pages:
+                                cur_p = self.state.minitoo_active_page
+                                cur_idx = active_pages.index(cur_p) if cur_p in active_pages else 0
+                                prev_p = active_pages[(cur_idx - 1) % len(active_pages)]
+                                print(f"[MINITOO] Hardware PREV -> {prev_p.upper()}")
+                                self.state.minitoo_active_page = prev_p
+                                self._last_user_interaction = now
+                                self._force_push = True
+
+                            # Render and transmit frame if needed
+                            is_low_int = (getattr(self.config, "minitoo_bt_mode", "NORMAL") == "LOW_INTERFERENCE")
+                            throttle_min = 3.0 if is_low_int else 0.5
+                            can_send = self._force_push or (now - last_frame_sent_time >= throttle_min)
+
+                            if can_send:
+                                img = self._render_active_frame()
+                                if img:
+                                    frame_bytes = img.tobytes()
+                                    if self._force_push or frame_bytes != self._last_sent_bytes:
+                                        ok = self.display.show(img, ser=adapter.ser)
+                                        if ok:
+                                            self._last_sent_bytes = frame_bytes
+                                            self._force_push = False
+                                            last_frame_sent_time = now
+                                            print(f"[MINITOO] Frame updated -> {self.state.minitoo_active_page.upper()}", flush=True)
+                                        else:
+                                            raise serial.SerialException("Display stream failed")
+
+                        self._run_parked.set()
+                        time.sleep(0.08)
+
+                except Exception as e:
+                    self.last_error = str(e)
+                    self.last_error_time = time.time()
+                    print(f"[MINITOO] Disconnect detected: {e}")
+                    self.release_connection()
+                    self.state.set_minitoo_status(False, "MINITOO ○ RECONNECTING", "RECONNECTING")
+                    self._run_parked.set()
+                    self._sleep_interruptible(0.5)
+        finally:
+            self._run_parked.set()
 
 
 

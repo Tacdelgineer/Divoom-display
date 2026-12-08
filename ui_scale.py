@@ -1,19 +1,65 @@
 #!/usr/bin/env python3
 """
-Centralized UI Scale and High-DPI Management System for AI Desk Dashboard.
+Centralized UI Scale, Option B Design Tokens, and High-DPI Management for AI Desk Dashboard.
 Provides:
 - Per-Monitor-V2 DPI awareness initialization for Windows.
 - System DPI discovery and fallback logic.
 - Configurable scale settings: AUTO, 100%, 125%, 150%, 175%, 200%.
-- Shared design tokens and font scaling helpers.
+- Option B (Linear + TradingView) dark graphite color tokens and Segoe UI / monospace typography.
 """
 from __future__ import annotations
 
 import sys
-import os
 from typing import Tuple, List
 
 UI_SCALE_OPTIONS: List[str] = ["AUTO", "100%", "125%", "150%", "175%", "200%"]
+
+# ==============================================================================
+# OPTION B DESIGN TOKENS — MODERN INFORMATION-DENSE DEVELOPER DASHBOARD
+# ==============================================================================
+UI_FONT_SANS = "Segoe UI"
+UI_FONT_MONO = "Consolas"
+
+PALETTE = {
+    "bg_base": "#0B0D10",
+    "bg_sidebar": "#0D1015",
+    "bg_topbar": "#0E1116",
+    "bg_panel": "#101318",
+    "bg_panel_hdr": "#13171E",
+    "bg_hover": "#151A22",
+    "bg_active": "#162235",
+    "bg_input": "#0C0F14",
+    "bg_bezel": "#161B24",
+    "bg_btn": "#151921",
+    "bg_btn_hover": "#1B212C",
+    "border": "#1E242F",
+    "border_subtle": "#181D26",
+    "border_hover": "#334155",
+    "border_bezel": "#273040",
+    "text_primary": "#E8ECF2",
+    "text_bright": "#F8FAFC",
+    "text_secondary": "#94A3B8",
+    "text_muted": "#64748B",
+    "text_dim": "#475569",
+    "accent": "#3B82F6",
+    "accent_btn": "#2563EB",
+    "accent_btn_hover": "#1D4ED8",
+    "accent_soft": "#93C5FD",
+    "accent_bg": "#1D2D49",
+    "green": "#22C55E",
+    "green_text": "#4ADE80",
+    "green_bg": "#102218",
+    "green_border": "#1B3D2A",
+    "red": "#EF4444",
+    "red_text": "#F87171",
+    "red_bg": "#271316",
+    "red_border": "#4D2126",
+    "amber": "#F59E0B",
+    "amber_text": "#FBBF24",
+    "amber_bg": "#231B10",
+    "amber_border": "#473317",
+    "track_bg": "#1D232E",
+}
 
 _DPI_INITIALIZED = False
 
@@ -32,7 +78,6 @@ def enable_high_dpi_awareness() -> bool:
     _DPI_INITIALIZED = True
     try:
         import ctypes
-        # 1. Try Per-Monitor-V2 DPI Awareness (DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4)
         try:
             res = ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
             if res:
@@ -40,7 +85,6 @@ def enable_high_dpi_awareness() -> bool:
         except Exception:
             pass
 
-        # 2. Try Per-Monitor-V1 via shcore.dll (PROCESS_PER_MONITOR_DPI_AWARE = 2)
         try:
             res = ctypes.windll.shcore.SetProcessDpiAwareness(2)
             if res == 0:
@@ -48,7 +92,6 @@ def enable_high_dpi_awareness() -> bool:
         except Exception:
             pass
 
-        # 3. Fallback to System DPI awareness (Vista+)
         try:
             ctypes.windll.user32.SetProcessDPIAware()
             return True
@@ -69,7 +112,6 @@ def get_system_dpi_scale() -> float:
 
     try:
         import ctypes
-        # Windows 10 1607+ GetDpiForSystem
         try:
             dpi = ctypes.windll.user32.GetDpiForSystem()
             if dpi and dpi > 0:
@@ -77,7 +119,6 @@ def get_system_dpi_scale() -> float:
         except Exception:
             pass
 
-        # GDI DC fallback
         try:
             hdc = ctypes.windll.user32.GetDC(0)
             if hdc:
@@ -96,7 +137,7 @@ def get_system_dpi_scale() -> float:
 class UiScale:
     """
     Centralized design token and scaling engine for desktop rendering.
-    Calculates pixel metrics, typography, and hit targets based on user preference or monitor DPI.
+    Uses Segoe UI for desktop chrome and Consolas strictly for tabular numeric data.
     """
 
     def __init__(self, scale_setting: str = "AUTO"):
@@ -115,8 +156,7 @@ class UiScale:
             return 1.75
         elif self.scale_setting == "200%":
             return 2.00
-        else:  # AUTO
-            # Clamp auto scale between 1.0 and 2.0
+        else:
             return max(1.0, min(2.0, self.system_scale))
 
     def update_setting(self, new_setting: str) -> None:
@@ -131,60 +171,88 @@ class UiScale:
         val = int(round(px * self.factor))
         return max(1, val) if px > 0 else val
 
-    # Typography helpers
-    def font(self, size: int, weight: str = "normal", family: str = "Consolas") -> Tuple[str, int, str]:
+    # Typography helpers (pixel-negative sizes on Tk avoid double-scaling under DPI awareness,
+    # while positive point sizes remain compatible with existing Tk dialogs; we use scaled points)
+    def font(self, size: int, weight: str = "normal", family: str = UI_FONT_SANS) -> Tuple[str, int, str]:
         """Produce a scaled Tkinter font descriptor."""
         scaled_size = max(7, int(round(size * self.factor)))
         return (family, scaled_size, weight)
 
+    def sans(self, size: int, weight: str = "normal") -> Tuple[str, int, str]:
+        return self.font(size, weight, UI_FONT_SANS)
+
+    def mono(self, size: int, weight: str = "normal") -> Tuple[str, int, str]:
+        return self.font(size, weight, UI_FONT_MONO)
+
+    # Semantic Typography Tokens
     @property
     def f_app_title(self) -> Tuple[str, int, str]:
-        return self.font(14, "bold")
+        return self.sans(10, "bold")
+
+    @property
+    def f_page_title(self) -> Tuple[str, int, str]:
+        return self.sans(13, "bold")
 
     @property
     def f_section_title(self) -> Tuple[str, int, str]:
-        return self.font(12, "bold")
+        return self.sans(10, "bold")
 
     @property
     def f_card_title(self) -> Tuple[str, int, str]:
-        return self.font(11, "bold")
+        return self.sans(10, "bold")
 
     @property
     def f_primary_metric(self) -> Tuple[str, int, str]:
-        return self.font(18, "bold")
+        return self.mono(15, "bold")
 
     @property
     def f_primary_metric_focus(self) -> Tuple[str, int, str]:
-        return self.font(24, "bold")
+        return self.mono(22, "bold")
 
     @property
     def f_secondary_metric(self) -> Tuple[str, int, str]:
-        return self.font(11, "bold")
+        return self.mono(10, "bold")
+
+    @property
+    def f_mono_body(self) -> Tuple[str, int, str]:
+        return self.mono(9, "normal")
+
+    @property
+    def f_mono_meta(self) -> Tuple[str, int, str]:
+        return self.mono(8, "normal")
 
     @property
     def f_badge(self) -> Tuple[str, int, str]:
-        return self.font(9, "bold")
+        return self.sans(8, "bold")
 
     @property
     def f_body(self) -> Tuple[str, int, str]:
-        return self.font(9, "normal")
+        return self.sans(9, "normal")
+
+    @property
+    def f_body_bold(self) -> Tuple[str, int, str]:
+        return self.sans(9, "bold")
 
     @property
     def f_meta(self) -> Tuple[str, int, str]:
-        return self.font(8, "normal")
+        return self.sans(8, "normal")
 
     @property
     def f_btn(self) -> Tuple[str, int, str]:
-        return self.font(9, "bold")
+        return self.sans(9, "normal")
 
-    # Layout tokens
+    @property
+    def f_btn_bold(self) -> Tuple[str, int, str]:
+        return self.sans(9, "bold")
+
+    # Layout tokens (keep grid_margin/gap/card_min_w/card_max_w stable for responsive tests)
     @property
     def default_window_w(self) -> int:
-        return self.s(1240)
+        return self.s(1320)
 
     @property
     def default_window_h(self) -> int:
-        return self.s(780)
+        return self.s(800)
 
     @property
     def min_window_w(self) -> int:
@@ -196,11 +264,23 @@ class UiScale:
 
     @property
     def header_height(self) -> int:
-        return self.s(68)
+        return self.s(46)
+
+    @property
+    def sidebar_w(self) -> int:
+        return self.s(176)
+
+    @property
+    def sidebar_collapsed_w(self) -> int:
+        return self.s(50)
+
+    @property
+    def inspector_w(self) -> int:
+        return self.s(278)
 
     @property
     def footer_height(self) -> int:
-        return self.s(30)
+        return self.s(26)
 
     @property
     def grid_margin(self) -> int:

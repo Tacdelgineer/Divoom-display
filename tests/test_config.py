@@ -8,7 +8,7 @@ def test_default_config():
     assert cfg.minitoo_port == "AUTO"
     assert cfg.rotation_interval == 4.0
     assert cfg.auto_cycle is False
-    assert cfg.dgx_host == "dgx"
+    assert cfg.dgx_host == ""
     assert len(cfg.page_order) == len(ALL_PAGE_IDS)
     for p_id in ALL_PAGE_IDS:
         assert p_id in cfg.page_order

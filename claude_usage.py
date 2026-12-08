@@ -24,7 +24,7 @@ from models import ClaudeAccountProfile
 
 
 def mask_account_identifier(ident: str | None) -> str:
-    """Anonymize email or account UUID to protect user privacy (e.g. 'no***@gmail.com')."""
+    """Anonymize email or account UUID to protect user privacy (e.g. 'de***@example.com')."""
     if not ident:
         return "UNKNOWN"
     s = ident.strip()

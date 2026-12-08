@@ -200,53 +200,92 @@ def get_all_com_ports() -> List[Dict[str, str]]:
     return ports
 
 
+def _classify_serial_error(exc: Exception) -> str:
+    msg = str(exc)
+    low = msg.lower()
+    if "access is denied" in low or "permissionerror" in low or "in use" in low:
+        return "PORT_BUSY"
+    if "cannot find the file" in low or "filenotfounderror" in low or "does not exist" in low:
+        return "PORT_MISSING"
+    if "semaphore timeout" in low or "121" in low or "timed out" in low:
+        return "CONNECT_TIMEOUT"
+    return msg
+
+
+def probe_and_open_divoom_device(
+    port_name: str,
+    timeout: float = 0.6,
+    busy_retries: int = 1,
+    busy_retry_delay: float = 0.45,
+) -> Tuple[bool, Optional[str], Optional[Any]]:
+    """
+    Safely probe a serial port using the read-only 0xBD 0x13 (Display Channel query).
+    On success, returns (True, None, open_serial_handle) so the caller can reuse the
+    verified RFCOMM connection without closing and immediately reopening COMx.
+    On failure, always closes any opened handle and returns (False, reason, None).
+    """
+    if serial is None:
+        return (False, "PYSERIAL_MISSING", None)
+
+    attempts = max(1, 1 + int(busy_retries))
+    last_err: Optional[str] = None
+    for attempt in range(attempts):
+        ser = None
+        keep = False
+        try:
+            ser = serial.Serial(port_name, 115200, timeout=min(0.15, timeout), write_timeout=0.5)
+            time.sleep(0.12)
+            if ser.in_waiting:
+                ser.read(ser.in_waiting)
+
+            # Send safe read-only channel query: 0xBD 0x13
+            ser.write(frame_spp(0xBD, bytes([0x13])))
+            ser.flush()
+
+            t0 = time.time()
+            buf = bytearray()
+            while time.time() - t0 < timeout:
+                if ser.in_waiting:
+                    buf.extend(ser.read(ser.in_waiting))
+                    pkts = extract_packets(bytes(buf))
+                    for cmd, _body in pkts:
+                        if cmd in (0xBD, 0x09, 0x13, 0x04):
+                            keep = True
+                            return (True, None, ser)
+                time.sleep(0.01)
+
+            last_err = "NO_RESPONSE"
+            break
+        except Exception as e:
+            err = _classify_serial_error(e)
+            last_err = err
+            if err == "PORT_BUSY" and attempt + 1 < attempts:
+                time.sleep(busy_retry_delay)
+                continue
+            break
+        finally:
+            if ser is not None and not keep:
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+
+    return (False, last_err or "NO_RESPONSE", None)
+
+
 def probe_divoom_device_detailed(port_name: str, timeout: float = 0.6) -> Tuple[bool, Optional[str]]:
     """
     Safely probe a serial port using the read-only 0xBD 0x13 (Display Channel query).
     Returns (True, None) if a valid Divoom SPP response is received,
     or (False, error_code_or_reason) otherwise. Always closes the serial handle.
     """
-    if serial is None:
-        return (False, "PYSERIAL_MISSING")
-    ser = None
-    try:
-        ser = serial.Serial(port_name, 115200, timeout=min(0.15, timeout), write_timeout=0.5)
-        time.sleep(0.12)
-        if ser.in_waiting:
-            ser.read(ser.in_waiting)
-
-        # Send safe read-only channel query: 0xBD 0x13
-        ser.write(frame_spp(0xBD, bytes([0x13])))
-        ser.flush()
-
-        t0 = time.time()
-        buf = bytearray()
-        while time.time() - t0 < timeout:
-            if ser.in_waiting:
-                buf.extend(ser.read(ser.in_waiting))
-                pkts = extract_packets(bytes(buf))
-                for cmd, _body in pkts:
-                    if cmd in (0xBD, 0x09, 0x13, 0x04):
-                        return (True, None)
-            time.sleep(0.01)
-
-        return (False, "NO_RESPONSE")
-    except Exception as e:
-        msg = str(e)
-        low = msg.lower()
-        if "access is denied" in low or "permissionerror" in low or "in use" in low:
-            return (False, "PORT_BUSY")
-        if "cannot find the file" in low or "filenotfounderror" in low or "does not exist" in low:
-            return (False, "PORT_MISSING")
-        if "semaphore timeout" in low or "121" in low or "timed out" in low:
-            return (False, "CONNECT_TIMEOUT")
-        return (False, msg)
-    finally:
-        if ser is not None:
-            try:
-                ser.close()
-            except Exception:
-                pass
+    ok, err, ser = probe_and_open_divoom_device(port_name, timeout=timeout)
+    if ser is not None:
+        try:
+            ser.close()
+        except Exception:
+            pass
+    return (ok, err)
 
 
 def probe_divoom_device(port_name: str, timeout: float = 0.6) -> bool:
@@ -259,6 +298,7 @@ def probe_divoom_device(port_name: str, timeout: float = 0.6) -> bool:
 
 
 _DEFAULT_PROBE_FN = probe_divoom_device
+_DEFAULT_PROBE_DETAILED_FN = probe_divoom_device_detailed
 
 
 def _score_com_ports(
@@ -346,16 +386,22 @@ def detect_minitoo_port(preferred_port: Optional[str] = "AUTO") -> Optional[str]
     return None
 
 
-def diagnose_minitoo_bluetooth(preferred_port: Optional[str] = "AUTO") -> Dict[str, Any]:
+def diagnose_minitoo_bluetooth(
+    preferred_port: Optional[str] = "AUTO",
+    keep_open: bool = False,
+) -> Dict[str, Any]:
     """
     Run a complete, truthful diagnosis of Windows Bluetooth, Classic vs BLE pairing,
     and outgoing SPP COM ports for the Divoom MiniToo.
     Never reports FOUND unless a physical MiniToo actually responds to an SPP query.
+    When keep_open=True, returns the verified open serial handle under result['open_serial']
+    so callers can reuse it without triggering a Windows RFCOMM close->reopen race.
     """
     result: Dict[str, Any] = {
         "bluetooth_enabled": None,
         "status": "NOT_FOUND",
         "port": None,
+        "open_serial": None,
         "preferred_port": preferred_port or "AUTO",
         "preferred_port_exists": False,
         "candidate_ports": [],
@@ -431,14 +477,20 @@ def diagnose_minitoo_bluetooth(preferred_port: Optional[str] = "AUTO") -> Dict[s
     timeout_ports: List[str] = []
 
     for dev in probe_order:
+        open_ser = None
         if probe_divoom_device is not _DEFAULT_PROBE_FN:
             ok = bool(probe_divoom_device(dev))
             err = None if ok else "NO_RESPONSE"
+        elif probe_divoom_device_detailed is not _DEFAULT_PROBE_DETAILED_FN:
+            ok, err = probe_divoom_device_detailed(dev, timeout=0.6)
+        elif keep_open:
+            ok, err, open_ser = probe_and_open_divoom_device(dev, timeout=0.6)
         else:
             ok, err = probe_divoom_device_detailed(dev, timeout=0.6)
         if ok:
             result["status"] = "FOUND"
             result["port"] = dev
+            result["open_serial"] = open_ser
             result["summary"] = f"Verified Divoom MiniToo SPP link on {dev}."
             return result
         result["probe_errors"][dev] = err or "NO_RESPONSE"

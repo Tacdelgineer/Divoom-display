@@ -1,33 +1,38 @@
 #!/usr/bin/env python3
 """
-AI Desk Dashboard — Desktop Companion App & MiniToo Controller.
-Milestone 14: High-DPI Desktop Command Center, Scalable Layout System,
-Professional UX Polish, and Creator Capture Views (16:9 / 9:16 Shorts).
+AI Desk Dashboard — Desktop Companion App & Divoom MiniToo Controller.
+Option B: Modern Information-Dense Developer Dashboard (Linear + TradingView inspired).
 
-Features:
-- Windows Per-Monitor-V2 High-DPI awareness (100%, 125%, 150%, 175%, 200%).
-- Centralized UI Scale Engine & shared design tokens (ui_scale.py).
-- Modern default window geometry (1240x780) with full state persistence (w, h, x, y, maximized).
-- Fully responsive card reflow grid: min/max card widths, dynamic column counts, centered grid.
-- Bold typography hierarchy (App Title, Section Title, Card Title, Primary Metric, Secondary, Detail).
-- Upgraded Focus Mode: presentation cards with 80px sparklines and large gauges.
-- Creator Capture Mode: zero-clutter 16:9 and 9:16 vertical layouts for filming YouTube Shorts and OBS.
-- Keyboard shortcuts: Ctrl+, (Settings), 1..5 (Presets), F11 (Fullscreen), Esc (Exit Focus/Creator).
-- Clean Navigation Bar: sleek device selector dropdown, prominent preset buttons, connection pill.
-- Bluetooth Coexistence & zero collector/Bluetooth re-fetches on desktop resize.
+Architecture:
+- Persistent Top Command Bar (breadcrumb, freshness, device selector, status pill, toggles)
+- Collapsible Left Sidebar (Overview, AI Usage, Markets, System, Creator, Settings)
+- Dense Responsive Center Workspace (KPI ribbon, TradingView-style watchlists with sparklines,
+  AI quotas & truthful Claude diagnostics, workstation & agent telemetry, inline Settings)
+- Persistent Collapsible Right-Hand MiniToo Inspector (true 5:4 retro pixel LCD mirror,
+  Prev/Next/Cycle, active display page quick-selector, one-click Fix connection)
+- Auto-collapses Device Inspector in Desktop-Only mode
+- Zero-flicker dirty-checked canvas updates + native High-DPI interactive controls
 """
 from __future__ import annotations
 
 import os
 import sys
 import time
+import threading
 import tkinter as tk
 from tkinter import simpledialog
 from typing import Optional, Dict, Tuple, Any, List
 from PIL import Image, ImageTk
 
 # 1. Enable High-DPI awareness on Windows BEFORE creating any Tk root handle
-from ui_scale import enable_high_dpi_awareness, ui_scale, UI_SCALE_OPTIONS
+from ui_scale import (
+    enable_high_dpi_awareness,
+    ui_scale,
+    UI_SCALE_OPTIONS,
+    PALETTE,
+    UI_FONT_SANS,
+    UI_FONT_MONO,
+)
 
 enable_high_dpi_awareness()
 
@@ -53,6 +58,7 @@ from config import (
     PRESET_SYSTEM,
 )
 from ui_components import FirstRunDialog, SettingsDialog, ClaudeAccountsDialog, DevicePanelDialog
+from detector import get_all_com_ports, open_windows_bluetooth_settings
 from engine import (
     DashboardState,
     DataEngine,
@@ -60,19 +66,18 @@ from engine import (
     DitooController,
     WindowsAutostart,
 )
-from models import PageData, MetricItem, StockQuote, PredictionMarketSignal, NewsHeadline
+from models import PageData, MetricItem, StockQuote, PredictionMarketSignal
 from src.renderers.ditoo_16 import (
     Crypto16Renderer,
     Stock16Renderer,
     format_abbreviated_price,
     format_delta_pct,
-    upscale_preview,
     BRAND_COLORS,
     CRYPTO_BRAND_COLORS,
 )
 
 
-def rgb_to_hex(color: Any, default: str = "#00F5D4") -> str:
+def rgb_to_hex(color: Any, default: str = "#3B82F6") -> str:
     """Convert RGB tuple or string to valid Tkinter hex color string."""
     if isinstance(color, (tuple, list)) and len(color) >= 3:
         return f"#{int(color[0]):02x}{int(color[1]):02x}{int(color[2]):02x}"
@@ -81,13 +86,12 @@ def rgb_to_hex(color: Any, default: str = "#00F5D4") -> str:
     return default
 
 
-# Setup launch-time logging
 def setup_logging():
     log_file = get_log_path()
     try:
         with open(log_file, "a", encoding="utf-8") as f:
             ts = time.strftime("%Y-%m-%d %H:%M:%S")
-            f.write(f"\n[{ts}] === AI Desk Dashboard Launch (Milestone 14 High-DPI) ===\n")
+            f.write(f"\n[{ts}] === AI Desk Dashboard Launch (Option B Developer Dashboard) ===\n")
             f.write(f"[{ts}] Python: {sys.version.split()[0]} | Frozen: {getattr(sys, 'frozen', False)}\n")
             f.write(f"[{ts}] Executable: {sys.executable}\n")
     except Exception:
@@ -107,57 +111,18 @@ def setup_logging():
     sys.excepthook = excepthook
 
 
-# ==============================================================================
-# RETRO COLOR PALETTE & DESIGN SYSTEM
-# ==============================================================================
-C_BG = "#0A0E17"           # Near-black deep space background
-C_HEADER_BG = "#080C12"    # Pinned navigation header background
-C_CARD_BG = "#111622"      # Dark slate card background
-C_CARD_BORDER = "#1E273A"  # Subdued card border
-C_CARD_HOVER = "#2D3B54"   # Card hover border
-C_ACTIVE_CYAN = "#00E5FF"  # Bright cyan glow for active MiniToo card
-C_ACTIVE_TAG_BG = "#082B38"# Dark cyan tag background
+# Option B Restrained Dark Graphite + Ice Blue Palette
+P = PALETTE
+NAV_ITEMS = [
+    ("overview", "◫", "Overview"),
+    ("ai", "✦", "AI Usage"),
+    ("markets", "↗", "Markets"),
+    ("system", "⬡", "System"),
+    ("creator", "▣", "Creator"),
+    ("settings", "⚙", "Settings"),
+]
 
-C_TEXT_WHITE = "#E6EDF5"   # Primary text
-C_TEXT_MUTED = "#7D8C9F"   # Secondary label text
-C_TEXT_DIM = "#505E73"     # Reset / metadata text
-
-C_GREEN = "#32E68C"        # Emerald / Healthy quota / Online
-C_AMBER = "#F5AF32"        # Amber / Warning / Low quota / Stale
-C_RED = "#F54B4B"          # Red / Critical quota / Offline
-C_BLUE = "#5AA5FF"         # Google Azure
-C_CORAL = "#F58C3C"        # Anthropic Coral
-C_PURPLE = "#B98CFF"       # Studio Purple
-C_GOLD = "#F7931A"         # Bitcoin Gold
-
-# Title colors per card
-CARD_COLORS = {
-    "btc": C_GOLD,
-    "eth": "#627EEA",
-    "sol": "#14F195",
-    "doge": "#C2A633",
-    "pepe": "#48C774",
-    "crypto": C_GOLD,
-    "codex": C_GREEN,
-    "gemini": C_BLUE,
-    "claude": C_CORAL,
-    "local_pc": "#37C3F5",
-    "dgx_spark": "#76B900",
-    "services": C_GREEN,
-    "coding": C_PURPLE,
-    "ai_activity": C_PURPLE,
-    "stocks_market_cap": C_ACTIVE_CYAN,
-    "stocks_volatile": C_ACTIVE_CYAN,
-    "signals": "#38EF7D",
-}
-
-SECTION_COLORS = {
-    SECTION_CRYPTO: C_GOLD,
-    SECTION_AI_USAGE: C_CORAL,
-    SECTION_SYSTEM: C_GREEN,
-    SECTION_STOCKS: C_ACTIVE_CYAN,
-    SECTION_SIGNALS: "#38EF7D",
-}
+NAV_LABELS = {k: lbl for k, _, lbl in NAV_ITEMS}
 
 
 class DesktopDashboardApp:
@@ -165,32 +130,47 @@ class DesktopDashboardApp:
         self.root = root
         self._closing = False
         self.root.title("AI Desk Dashboard")
-        self.root.configure(bg=C_BG)
+        self.root.configure(bg=P["bg_base"])
+        self._apply_window_chrome()
 
         # 1. Load Persistent Configuration & Initialize UI Scale
         self.config = DashboardConfig.load()
         self.config.start_with_windows = False
         ui_scale.update_setting(self.config.ui_scale)
 
-        self.focus_section: Optional[str] = getattr(self.config, "focus_section", None)
-        self.creator_mode: bool = getattr(self.config, "creator_mode", False)
+        # Normalize legacy single-section presets when opening Option B Overview
+        # so the overview shows AI, Markets, and System simultaneously.
+        if (
+            self.config.active_preset != PRESET_ALL
+            and any(self.config.enabled_sections.values())
+            and not all(self.config.enabled_sections.values())
+        ):
+            self.config.apply_preset(PRESET_ALL)
+            self.config.save()
+
+        self.active_nav: str = getattr(self.config, "active_nav", "overview") or "overview"
+        if self.active_nav not in NAV_LABELS:
+            self.active_nav = "overview"
+        self.sidebar_collapsed: bool = bool(getattr(self.config, "sidebar_collapsed", False))
+        self.inspector_collapsed: bool = bool(getattr(self.config, "inspector_collapsed", False))
+        self.watch_tab: str = "crypto"  # "crypto", "stocks", "signals"
+
+        self.focus_section: Optional[str] = None
+        self.creator_mode: bool = bool(getattr(self.config, "creator_mode", False))
         self.creator_aspect: str = getattr(self.config, "creator_aspect", "16:9")
         self.is_fullscreen: bool = False
 
         # Compute initial window geometry
         screen_w = self.root.winfo_screenwidth()
         screen_h = self.root.winfo_screenheight()
-
-        win_w = self.config.window_width if (self.config.window_width and self.config.window_width >= 640) else ui_scale.default_window_w
-        win_h = self.config.window_height if (self.config.window_height and self.config.window_height >= 480) else ui_scale.default_window_h
-
-        # Clamp to available screen work area
-        win_w = min(win_w, max(640, screen_w - 40))
-        win_h = min(win_h, max(480, screen_h - 80))
+        win_w = self.config.window_width if (self.config.window_width and self.config.window_width >= 760) else ui_scale.default_window_w
+        win_h = self.config.window_height if (self.config.window_height and self.config.window_height >= 580) else ui_scale.default_window_h
+        win_w = min(win_w, max(760, screen_w - 40))
+        win_h = min(win_h, max(580, screen_h - 80))
 
         if self.config.window_x is not None and self.config.window_y is not None:
-            wx = max(0, min(self.config.window_x, screen_w - 120))
-            wy = max(0, min(self.config.window_y, screen_h - 120))
+            wx = max(0, min(self.config.window_x, screen_w - 140))
+            wy = max(0, min(self.config.window_y, screen_h - 140))
             self.root.geometry(f"{win_w}x{win_h}+{wx}+{wy}")
         else:
             cx = max(0, (screen_w - win_w) // 2)
@@ -206,153 +186,161 @@ class DesktopDashboardApp:
             except Exception:
                 pass
 
-        # Manual launches always expose the dashboard; no hidden startup mode.
-
         # 2. Initialize Shared State & Background Workers
         self.state = DashboardState(config=self.config)
         self.engine = DataEngine(self.state, config=self.config)
         self.minitoo = MiniTooController(self.state, config=self.config)
         self.ditoo = DitooController(self.state, config=self.config)
-
         self.autostart_enabled = WindowsAutostart.is_enabled()
-        self.hovered_card: Optional[str] = None
-        self.card_bounds: Dict[str, Tuple[int, int, int, int]] = {}
-        self.preset_bounds: Dict[str, Tuple[int, int, int, int]] = {}
-        self.btn_bounds: Dict[str, Tuple[int, int, int, int]] = {}
-        self.focus_btn_bounds: Dict[str, Tuple[int, int, int, int]] = {}
-        self.hero_btn_bounds: Dict[str, Tuple[int, int, int, int]] = {}
-        self.device_btn_bounds: Dict[str, Tuple[int, int, int, int]] = {}
-        self.creator_btn_bounds: Dict[str, Tuple[int, int, int, int]] = {}
-        self.ditoo_btn_bounds: Dict[str, Tuple[int, int, int, int]] = {}
-        self.ditoo_crypto_bounds: Dict[str, Tuple[int, int, int, int]] = {}
-        self.ditoo_stock_bounds: Dict[str, Tuple[int, int, int, int]] = {}
-        self.stock_mode_bounds: Dict[str, Tuple[int, int, int, int]] = {}
+
+        # Render / interaction state
+        self._data_version: int = 0
+        self._last_canvas_sig: Optional[Tuple[Any, ...]] = None
+        self._last_inspector_pages_sig: Optional[Tuple[str, ...]] = None
+        self._fixing_inline: bool = False
+        self._fix_inline_msg: str = ""
+        self._fix_inline_color: str = P["text_muted"]
         self._ditoo_photo = None
         self._minitoo_photo = None
         self._last_win_size: Optional[Tuple[int, int]] = None
         self._resize_job = None
+        self._after_id = None
 
-        # 3. Build Fixed Navigation Header Bar (Native Interactive Widgets)
-        self.header_frame = tk.Frame(self.root, bg=C_HEADER_BG)
+        # Hitboxes for canvas interactive regions
+        self.hovered_key: Optional[str] = None
+        self.click_targets: List[Tuple[str, Tuple[int, int, int, int], Any]] = []
+        self.card_bounds: Dict[str, Tuple[int, int, int, int]] = {}
+        self.stock_mode_bounds: Dict[str, Tuple[int, int, int, int]] = {}
+        self.ditoo_btn_bounds: Dict[str, Tuple[int, int, int, int]] = {}
+        self.ditoo_crypto_bounds: Dict[str, Tuple[int, int, int, int]] = {}
+        self.ditoo_stock_bounds: Dict[str, Tuple[int, int, int, int]] = {}
+
+        # 3. Build Persistent Option B Shell (Top Bar + Sidebar + Center + Right Inspector)
+        self.header_frame = tk.Frame(self.root, bg=P["bg_topbar"])
         self.header_frame.pack(side="top", fill="x")
         self._build_header_widgets()
 
-        self.header_divider = tk.Frame(self.root, bg="#151D2A", height=1)
+        self.header_divider = tk.Frame(self.root, bg=P["border"], height=1)
         self.header_divider.pack(side="top", fill="x")
 
-        # 4. Build GUI Canvas with smooth scroll support
+        self.shell_frame = tk.Frame(self.root, bg=P["bg_base"])
+        self.shell_frame.pack(side="top", fill="both", expand=True)
+
+        # Left Collapsible Sidebar
+        self.sidebar_frame = tk.Frame(self.shell_frame, bg=P["bg_sidebar"])
+        self.sidebar_divider = tk.Frame(self.shell_frame, bg=P["border"], width=1)
+        self._build_sidebar()
+
+        # Right Persistent Collapsible MiniToo Inspector
+        self.inspector_divider = tk.Frame(self.shell_frame, bg=P["border"], width=1)
+        self.inspector_frame = tk.Frame(self.shell_frame, bg=P["bg_topbar"])
+        self._build_inspector()
+
+        # Center Main Container (Canvas for data views + Embedded Frame for Settings)
+        self.center_frame = tk.Frame(self.shell_frame, bg=P["bg_base"])
+
+        self.canvas_holder = tk.Frame(self.center_frame, bg=P["bg_base"])
         self.canvas = tk.Canvas(
-            self.root,
-            width=win_w,
-            height=win_h - ui_scale.header_height,
-            bg=C_BG,
+            self.canvas_holder,
+            bg=P["bg_base"],
             highlightthickness=0,
+            bd=0,
         )
-        self.canvas.pack(fill="both", expand=True)
+        self.canvas_vscroll = tk.Scrollbar(
+            self.canvas_holder,
+            orient="vertical",
+            command=self.canvas.yview,
+            bg=P["bg_panel"],
+            troughcolor=P["bg_base"],
+            bd=0,
+            width=10,
+        )
+        self.canvas.configure(yscrollcommand=self.canvas_vscroll.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
 
         self.canvas.bind("<Motion>", self._on_mouse_move)
+        self.canvas.bind("<Leave>", self._on_mouse_leave)
         self.canvas.bind("<Button-1>", self._on_mouse_click)
         self.canvas.bind("<MouseWheel>", self._on_mousewheel)
+
+        # Inline Settings Frame (shown when active_nav == "settings")
+        self.inline_settings_holder = tk.Frame(self.center_frame, bg=P["bg_base"])
+        self._settings_built = False
+
+        # Pack shell columns cleanly
+        self._layout_shell_columns()
+
         self.root.bind("<Configure>", self._on_window_configure)
 
-        # 4. Keyboard Shortcuts (Milestone 14/15)
-        self.root.bind("<Control-comma>", lambda e: self._open_settings())
-        self.root.bind("<Control-p>", lambda e: self._open_settings())
-        self.root.bind("1", lambda e: self._apply_preset_shortcut(PRESET_ALL))
-        self.root.bind("2", lambda e: self._apply_preset_shortcut(PRESET_AI))
-        self.root.bind("3", lambda e: self._apply_preset_shortcut(PRESET_CRYPTO))
-        self.root.bind("4", lambda e: self._apply_preset_shortcut(PRESET_STOCKS))
-        self.root.bind("5", lambda e: self._apply_preset_shortcut(PRESET_SIGNALS))
-        self.root.bind("6", lambda e: self._apply_preset_shortcut(PRESET_SYSTEM))
+        # 4. Keyboard Shortcuts
+        self.root.bind("<Control-comma>", lambda e: self._switch_nav("settings"))
+        self.root.bind("<Control-p>", lambda e: self._switch_nav("settings"))
+        self.root.bind("1", lambda e: self._on_number_shortcut("overview", PRESET_ALL))
+        self.root.bind("2", lambda e: self._on_number_shortcut("ai", PRESET_AI))
+        self.root.bind("3", lambda e: self._on_number_shortcut("markets", PRESET_CRYPTO))
+        self.root.bind("4", lambda e: self._on_number_shortcut("markets", PRESET_STOCKS, watch="stocks"))
+        self.root.bind("5", lambda e: self._on_number_shortcut("markets", PRESET_SIGNALS, watch="signals"))
+        self.root.bind("6", lambda e: self._on_number_shortcut("system", PRESET_SYSTEM))
         self.root.bind("<F11>", lambda e: self._toggle_fullscreen())
         self.root.bind("<Escape>", lambda e: self._on_escape())
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
+        # 5. Start Workers (defer hardware worker if first-run wizard must probe first!)
         self.state.add_listener(self._on_state_event)
         self.engine.start()
-        self._sync_hardware_workers()
 
         if not self.config.first_run_completed:
             self.root.after(150, self._show_first_run)
+        else:
+            self._sync_hardware_workers()
 
-        self._render_gui()
+        self._render_gui(force=True)
 
-    def _show_first_run(self):
-        FirstRunDialog(self.root, self.config, on_open_dashboard=self._render_gui)
-
-    def _on_state_event(self, event_type: str, data: Any):
-        if event_type in (
-            "page_updated",
-            "minitoo_status_changed",
-            "minitoo_page_changed",
-            "ditoo_status_changed",
-            "ditoo_frame_updated",
-            "device_target_changed",
-        ):
-            self.root.after_idle(self._render_gui)
-
-    def _on_window_configure(self, event):
-        if event.widget == self.root:
-            cur_size = (event.width, event.height)
-            if hasattr(self, "_last_win_size") and self._last_win_size == cur_size:
-                return
-            self._last_win_size = cur_size
-            if self._resize_job:
-                self.root.after_cancel(self._resize_job)
-            self._resize_job = self.root.after(40, self._render_gui)
-
-    def _on_mousewheel(self, event):
-        self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
-
-    def _apply_preset_shortcut(self, preset_name: str):
-        print(f"[APP] Shortcut applied Preset: {preset_name}")
-        self.config.apply_preset(preset_name)
-        self.focus_section = None
-        self.config.focus_section = None
-        self.config.save()
-        self._render_gui()
-
-    def _toggle_fullscreen(self):
-        self.is_fullscreen = not self.is_fullscreen
+    # ==========================================================================
+    # WIDGET FACTORY HELPERS
+    # ==========================================================================
+    def _apply_window_chrome(self):
+        """Apply custom app icon and Windows 10/11 native dark title bar when supported."""
         try:
-            self.root.attributes("-fullscreen", self.is_fullscreen)
+            base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+            icon_path = os.path.join(base_dir, "assets", "icon.png")
+            if os.path.exists(icon_path):
+                self._app_icon = ImageTk.PhotoImage(Image.open(icon_path).resize((32, 32), Image.Resampling.LANCZOS))
+                self.root.iconphoto(True, self._app_icon)
         except Exception:
             pass
-        self._render_gui()
+        if sys.platform == "win32":
+            def _set_dark_bar():
+                try:
+                    import ctypes
+                    hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()
+                    val = ctypes.c_int(1)
+                    # DWMWA_USE_IMMERSIVE_DARK_MODE (20 on Win11/20H1+, 19 on older Win10)
+                    ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), ctypes.sizeof(val))
+                    ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(val), ctypes.sizeof(val))
+                except Exception:
+                    pass
+            self.root.after(10, _set_dark_bar)
 
-    def _on_escape(self):
-        if self.is_fullscreen:
-            self.is_fullscreen = False
-            try:
-                self.root.attributes("-fullscreen", False)
-            except Exception:
-                pass
-            self._render_gui()
-            return
-        if getattr(self, "creator_mode", False):
-            self._exit_creator()
-            return
-        if self.focus_section:
-            self._exit_focus()
-
-    def _create_retro_button(
+    def _create_flat_button(
         self,
         parent: tk.Widget,
         text: str,
         command: Any,
-        fg: str = C_ACTIVE_CYAN,
-        bg: str = "#101826",
+        fg: str = P["text_primary"],
+        bg: str = P["bg_btn"],
         active_fg: Optional[str] = None,
-        active_bg: str = "#1A273D",
-        border: str = "#202C3F",
-        active_border: str = C_ACTIVE_CYAN,
+        active_bg: str = P["bg_btn_hover"],
+        border: str = P["border"],
+        active_border: str = P["border_hover"],
         font: Optional[Any] = None,
+        anchor: str = "center",
     ) -> tk.Button:
         if font is None:
             font = ui_scale.f_btn
         if active_fg is None:
-            active_fg = fg
+            active_fg = P["text_bright"]
         btn = tk.Button(
             parent,
             text=text,
@@ -368,17 +356,20 @@ class DesktopDashboardApp:
             highlightbackground=border,
             highlightcolor=active_border,
             cursor="hand2",
+            anchor=anchor,
         )
         btn._default_border = border
         btn._active_border = active_border
+        btn._default_bg = bg
+        btn._hover_bg = active_bg
 
-        def on_enter(e):
+        def on_enter(_e):
             if btn["state"] != "disabled":
-                btn.config(highlightbackground=btn._active_border)
+                btn.config(highlightbackground=btn._active_border, bg=btn._hover_bg)
 
-        def on_leave(e):
+        def on_leave(_e):
             if btn["state"] != "disabled":
-                btn.config(highlightbackground=btn._default_border)
+                btn.config(highlightbackground=btn._default_border, bg=btn._default_bg)
 
         btn._on_enter = on_enter
         btn._on_leave = on_leave
@@ -386,420 +377,1305 @@ class DesktopDashboardApp:
         btn.bind("<Leave>", on_leave)
         return btn
 
+    # ==========================================================================
+    # TOP COMMAND BAR
+    # ==========================================================================
     def _build_header_widgets(self):
-        """Construct the fixed navigation header widgets (Milestone 14.1 Hotfix)."""
-        if hasattr(self, "header_frame") and self.header_frame:
-            for w in self.header_frame.winfo_children():
-                w.destroy()
-        else:
-            self.header_frame = tk.Frame(self.root, bg=C_HEADER_BG)
-            self.header_frame.pack(side="top", fill="x")
+        """Construct the Option B Top Command Bar and Creator Mode Bar."""
+        for w in self.header_frame.winfo_children():
+            w.destroy()
 
-        # 1. Normal Navigation Bar
-        self.nav_normal_frame = tk.Frame(self.header_frame, bg=C_HEADER_BG)
-        self.nav_normal_frame.pack(fill="x", padx=0, pady=ui_scale.s(6))
+        # 1. Normal Top Command Bar
+        self.nav_normal_frame = tk.Frame(self.header_frame, bg=P["bg_topbar"])
+        self.nav_normal_frame.pack(fill="x", padx=ui_scale.s(12), pady=ui_scale.s(7))
 
-        # Title Label
+        # Left side: Sidebar toggle + Brand mark + Title / Breadcrumb
+        self.btn_sidebar_toggle = self._create_flat_button(
+            self.nav_normal_frame,
+            text="☰",
+            command=self._toggle_sidebar,
+            fg=P["text_secondary"],
+            bg=P["bg_topbar"],
+            active_bg=P["bg_hover"],
+            border=P["bg_topbar"],
+            active_border=P["border"],
+            font=ui_scale.sans(10, "normal"),
+        )
+        self.btn_sidebar_toggle.pack(side="left", padx=(0, ui_scale.s(8)), ipadx=ui_scale.s(4), ipady=ui_scale.s(1))
+
+        brand_dot = tk.Canvas(
+            self.nav_normal_frame,
+            width=ui_scale.s(10),
+            height=ui_scale.s(10),
+            bg=P["bg_topbar"],
+            highlightthickness=0,
+        )
+        brand_dot.create_rectangle(0, 0, ui_scale.s(10), ui_scale.s(10), fill=P["accent"], outline="")
+        brand_dot.pack(side="left", padx=(0, ui_scale.s(8)))
+
         self.lbl_title = tk.Label(
             self.nav_normal_frame,
-            text="AI DESK DASHBOARD",
+            text="AI Desk Dashboard",
             font=ui_scale.f_app_title,
-            fg=C_ACTIVE_CYAN,
-            bg=C_HEADER_BG,
+            fg=P["text_bright"],
+            bg=P["bg_topbar"],
         )
-        self.lbl_title.pack(side="left", padx=(ui_scale.grid_margin, ui_scale.s(20)))
+        self.lbl_title.pack(side="left")
 
-        # Device Selector Button
-        self.btn_device = self._create_retro_button(
+        tk.Label(
             self.nav_normal_frame,
-            text="🖥 MiniToo ▼",
-            command=self._on_device_btn_clicked,
-            fg=C_ACTIVE_CYAN,
-            bg="#101826",
-            border=C_ACTIVE_CYAN,
-            active_border=C_ACTIVE_CYAN,
-        )
-        self.btn_device.pack(side="left", padx=(0, ui_scale.s(18)), ipady=ui_scale.s(3), ipadx=ui_scale.s(8))
+            text="/",
+            font=ui_scale.f_body,
+            fg=P["text_dim"],
+            bg=P["bg_topbar"],
+        ).pack(side="left", padx=ui_scale.s(7))
 
-        # MiniToo Presets Frame
-        self.frame_minitoo_nav = tk.Frame(self.nav_normal_frame, bg=C_HEADER_BG)
-        self.lbl_preset = tk.Label(
-            self.frame_minitoo_nav,
-            text="PRESET:",
-            font=ui_scale.f_meta,
-            fg=C_TEXT_DIM,
-            bg=C_HEADER_BG,
-        )
-        self.lbl_preset.pack(side="left", padx=(0, ui_scale.s(6)))
-
-        self.preset_btn_widgets: Dict[str, tk.Button] = {}
-        for p_name in ["ALL", "AI", "CRYPTO", "STOCKS", "SIGNALS", "SYSTEM"]:
-            b = self._create_retro_button(
-                self.frame_minitoo_nav,
-                text=p_name,
-                command=lambda p=p_name: self._apply_preset_shortcut(p),
-                fg=C_TEXT_MUTED,
-                bg="#101622",
-                border="#1C2536",
-            )
-            b.pack(side="left", padx=ui_scale.s(3), ipady=ui_scale.s(3), ipadx=ui_scale.s(8))
-            self.preset_btn_widgets[p_name] = b
-
-        self.btn_focus_exit = self._create_retro_button(
-            self.frame_minitoo_nav,
-            text="✕ FOCUS",
-            command=self._exit_focus,
-            fg=C_RED,
-            bg="#2A1717",
-            active_bg="#3D1F1F",
-            active_fg=C_RED,
-            border=C_RED,
-            active_border=C_RED,
-        )
-
-        # Ditoo Controls Frame
-        self.frame_ditoo_nav = tk.Frame(self.nav_normal_frame, bg=C_HEADER_BG)
-        self.btn_ditoo_prev = self._create_retro_button(
-            self.frame_ditoo_nav,
-            text="◀ PREV",
-            command=self._on_ditoo_prev,
-            fg=C_TEXT_WHITE,
-            bg="#121A28",
-            border="#202A3C",
-        )
-        self.btn_ditoo_prev.pack(side="left", padx=ui_scale.s(3), ipady=ui_scale.s(3), ipadx=ui_scale.s(6))
-
-        self.btn_ditoo_pause = self._create_retro_button(
-            self.frame_ditoo_nav,
-            text="⏸ PAUSE",
-            command=self._on_ditoo_pause,
-            fg=C_GREEN,
-            bg="#0D261B",
-            border="#1B4D36",
-            active_border=C_GREEN,
-        )
-        self.btn_ditoo_pause.pack(side="left", padx=ui_scale.s(3), ipady=ui_scale.s(3), ipadx=ui_scale.s(8))
-
-        self.btn_ditoo_next = self._create_retro_button(
-            self.frame_ditoo_nav,
-            text="NEXT ▶",
-            command=self._on_ditoo_next,
-            fg=C_TEXT_WHITE,
-            bg="#121A28",
-            border="#202A3C",
-        )
-        self.btn_ditoo_next.pack(side="left", padx=ui_scale.s(3), ipady=ui_scale.s(3), ipadx=ui_scale.s(6))
-
-        self.btn_ditoo_rot = self._create_retro_button(
-            self.frame_ditoo_nav,
-            text="ROT: ON",
-            command=self._on_ditoo_rot,
-            fg=C_GREEN,
-            bg="#121A28",
-            border="#202A3C",
-            active_border=C_GREEN,
-        )
-        self.btn_ditoo_rot.pack(side="left", padx=ui_scale.s(3), ipady=ui_scale.s(3), ipadx=ui_scale.s(6))
-
-        # Expanding Spacer in middle
-        self.nav_spacer = tk.Frame(self.nav_normal_frame, bg=C_HEADER_BG)
-        self.nav_spacer.pack(side="left", fill="x", expand=True)
-
-        # Right-side Utility Controls (packed to right)
-        self.btn_settings = self._create_retro_button(
+        self.lbl_breadcrumb = tk.Label(
             self.nav_normal_frame,
-            text="⚙ SETTINGS",
-            command=self._open_settings,
-            fg=C_ACTIVE_CYAN,
-            bg="#131B2A",
-            border="#25354F",
-            active_border=C_ACTIVE_CYAN,
+            text=NAV_LABELS.get(self.active_nav, "Overview"),
+            font=ui_scale.f_body,
+            fg=P["text_secondary"],
+            bg=P["bg_topbar"],
         )
-        self.btn_settings.pack(side="right", padx=(ui_scale.s(6), ui_scale.grid_margin), ipady=ui_scale.s(3), ipadx=ui_scale.s(8))
+        self.lbl_breadcrumb.pack(side="left")
 
-        self.btn_auto = self._create_retro_button(
-            self.nav_normal_frame,
-            text="⚡ AUTO: ON" if self.autostart_enabled else "⚡ AUTO: OFF",
-            command=self._toggle_autostart,
-            fg=C_GREEN if self.autostart_enabled else C_TEXT_MUTED,
-            bg="#0E2419" if self.autostart_enabled else "#151B27",
-            border="#1E4733" if self.autostart_enabled else "#253047",
-            active_border=C_GREEN if self.autostart_enabled else "#253047",
+        # Ditoo quick transport bar (only mapped when Ditoo target is active)
+        self.frame_ditoo_nav = tk.Frame(self.nav_normal_frame, bg=P["bg_topbar"])
+        self.btn_ditoo_prev = self._create_flat_button(
+            self.frame_ditoo_nav, text="◀ Prev", command=self._on_ditoo_prev
         )
-        self.btn_auto.pack(side="right", padx=ui_scale.s(6), ipady=ui_scale.s(3), ipadx=ui_scale.s(8))
-        if WindowsAutostart.MANUAL_LAUNCH_ONLY:
-            self.btn_auto.configure(state="disabled")
+        self.btn_ditoo_prev.pack(side="left", padx=ui_scale.s(2), ipadx=ui_scale.s(6), ipady=ui_scale.s(1))
+        self.btn_ditoo_pause = self._create_flat_button(
+            self.frame_ditoo_nav, text="Pause", command=self._on_ditoo_pause, fg=P["green_text"]
+        )
+        self.btn_ditoo_pause.pack(side="left", padx=ui_scale.s(2), ipadx=ui_scale.s(6), ipady=ui_scale.s(1))
+        self.btn_ditoo_next = self._create_flat_button(
+            self.frame_ditoo_nav, text="Next ▶", command=self._on_ditoo_next
+        )
+        self.btn_ditoo_next.pack(side="left", padx=ui_scale.s(2), ipadx=ui_scale.s(6), ipady=ui_scale.s(1))
+        self.btn_ditoo_rot = self._create_flat_button(
+            self.frame_ditoo_nav, text="Rot: On", command=self._on_ditoo_rot, fg=P["green_text"]
+        )
+        self.btn_ditoo_rot.pack(side="left", padx=ui_scale.s(2), ipadx=ui_scale.s(6), ipady=ui_scale.s(1))
 
-        self.btn_creator = self._create_retro_button(
+        # Expanding spacer
+        tk.Frame(self.nav_normal_frame, bg=P["bg_topbar"]).pack(side="left", fill="x", expand=True)
+
+        # Right side controls (packed right-to-left)
+        self.btn_inspector_toggle = self._create_flat_button(
             self.nav_normal_frame,
-            text="🎬 CREATOR",
+            text="◨ Inspector",
+            command=self._toggle_inspector,
+            fg=P["text_secondary"],
+            bg=P["bg_btn"],
+            border=P["border"],
+            active_border=P["border_hover"],
+        )
+        self.btn_inspector_toggle.pack(side="right", padx=(ui_scale.s(6), 0), ipadx=ui_scale.s(7), ipady=ui_scale.s(2))
+
+        self.btn_settings = self._create_flat_button(
+            self.nav_normal_frame,
+            text="Settings",
+            command=lambda: self._switch_nav("settings"),
+            fg=P["text_primary"],
+            bg=P["bg_btn"],
+            border=P["border"],
+            active_border=P["accent"],
+        )
+        self.btn_settings.pack(side="right", padx=(ui_scale.s(6), 0), ipadx=ui_scale.s(8), ipady=ui_scale.s(2))
+
+        self.btn_creator = self._create_flat_button(
+            self.nav_normal_frame,
+            text="Creator",
             command=self._toggle_creator,
-            fg=C_PURPLE,
-            bg="#1B1428",
-            border="#40255F",
-            active_border=C_PURPLE,
+            fg=P["text_primary"],
+            bg=P["bg_btn"],
+            border=P["border"],
+            active_border=P["accent"],
         )
-        self.btn_creator.pack(side="right", padx=ui_scale.s(6), ipady=ui_scale.s(3), ipadx=ui_scale.s(8))
+        self.btn_creator.pack(side="right", padx=(ui_scale.s(6), 0), ipadx=ui_scale.s(8), ipady=ui_scale.s(2))
 
+        self.btn_device = self._create_flat_button(
+            self.nav_normal_frame,
+            text="MiniToo ▾",
+            command=self._on_device_btn_clicked,
+            fg=P["accent_soft"],
+            bg=P["bg_btn"],
+            border=P["border"],
+            active_border=P["accent"],
+        )
+        self.btn_device.pack(side="right", padx=(ui_scale.s(6), 0), ipadx=ui_scale.s(8), ipady=ui_scale.s(2))
+
+        # Status Pill (clickable to open DevicePanelDialog)
         self.lbl_status_pill = tk.Label(
             self.nav_normal_frame,
-            text="● MINITOO CONNECTED",
-            font=ui_scale.f_badge,
-            fg=C_GREEN,
-            bg="#0D261B",
+            text="● MiniToo · Connecting",
+            font=ui_scale.mono(8, "bold"),
+            fg=P["amber_text"],
+            bg=P["amber_bg"],
             relief="solid",
             bd=1,
             highlightthickness=1,
-            highlightbackground="#1B4D36",
+            highlightbackground=P["amber_border"],
             cursor="hand2",
+            padx=ui_scale.s(8),
+            pady=ui_scale.s(3),
         )
-        self.lbl_status_pill.pack(side="right", padx=ui_scale.s(10), ipady=ui_scale.s(3), ipadx=ui_scale.s(8))
+        self.lbl_status_pill.pack(side="right", padx=(ui_scale.s(8), 0))
         self.lbl_status_pill.bind("<Button-1>", lambda e: self._open_device_panel())
 
-        # 2. Creator Capture Navigation Bar
-        self.nav_creator_frame = tk.Frame(self.header_frame, bg=C_HEADER_BG)
+        self.lbl_freshness = tk.Label(
+            self.nav_normal_frame,
+            text="Sync live",
+            font=ui_scale.f_mono_meta,
+            fg=P["text_muted"],
+            bg=P["bg_topbar"],
+        )
+        self.lbl_freshness.pack(side="right", padx=(0, ui_scale.s(4)))
 
-        self.btn_creator_exit = self._create_retro_button(
+        # Keep hidden disabled manual-only reference for lifecycle policy transparency
+        self.btn_auto = self._create_flat_button(
+            self.nav_normal_frame,
+            text="Manual only",
+            command=self._toggle_autostart,
+            fg=P["text_muted"],
+            bg=P["bg_btn"],
+        )
+        if WindowsAutostart.MANUAL_LAUNCH_ONLY:
+            self.btn_auto.configure(state="disabled")
+
+        # 2. Creator Capture Header Bar (shown only in Creator Mode)
+        self.nav_creator_frame = tk.Frame(self.header_frame, bg=P["bg_topbar"])
+
+        self.btn_creator_exit = self._create_flat_button(
             self.nav_creator_frame,
-            text="✕ EXIT CREATOR (Esc)",
+            text="✕ Exit Creator (Esc)",
             command=self._exit_creator,
-            fg=C_RED,
-            bg="#2B1414",
-            active_bg="#3D1F1F",
-            active_fg=C_RED,
-            border=C_RED,
-            active_border=C_RED,
+            fg=P["red_text"],
+            bg=P["red_bg"],
+            active_bg="#3A1A1E",
+            active_fg=P["red_text"],
+            border=P["red_border"],
+            active_border=P["red"],
+            font=ui_scale.f_btn_bold,
         )
-        self.btn_creator_exit.pack(side="left", padx=(ui_scale.grid_margin, ui_scale.s(16)), ipady=ui_scale.s(3), ipadx=ui_scale.s(8))
+        self.btn_creator_exit.pack(side="left", padx=(ui_scale.s(12), ui_scale.s(14)), ipadx=ui_scale.s(8), ipady=ui_scale.s(2))
 
-        self.lbl_cr_ratio = tk.Label(
+        tk.Label(
             self.nav_creator_frame,
-            text="CAPTURE RATIO:",
+            text="Aspect:",
             font=ui_scale.f_meta,
-            fg=C_TEXT_DIM,
-            bg=C_HEADER_BG,
-        )
-        self.lbl_cr_ratio.pack(side="left", padx=(0, ui_scale.s(6)))
+            fg=P["text_muted"],
+            bg=P["bg_topbar"],
+        ).pack(side="left", padx=(0, ui_scale.s(6)))
 
-        self.btn_c_16_9 = self._create_retro_button(
+        self.btn_c_16_9 = self._create_flat_button(
             self.nav_creator_frame,
             text="16:9",
             command=lambda: self._set_creator_aspect("16:9"),
-            fg=C_ACTIVE_CYAN if self.creator_aspect == "16:9" else C_TEXT_MUTED,
-            bg="#0B384A" if self.creator_aspect == "16:9" else "#101622",
-            border=C_ACTIVE_CYAN if self.creator_aspect == "16:9" else "#1C2536",
         )
-        self.btn_c_16_9.pack(side="left", padx=ui_scale.s(3), ipady=ui_scale.s(3), ipadx=ui_scale.s(8))
+        self.btn_c_16_9.pack(side="left", padx=ui_scale.s(2), ipadx=ui_scale.s(8), ipady=ui_scale.s(2))
 
-        self.btn_c_9_16 = self._create_retro_button(
+        self.btn_c_9_16 = self._create_flat_button(
             self.nav_creator_frame,
-            text="9:16 SHORTS",
+            text="9:16 Shorts",
             command=lambda: self._set_creator_aspect("9:16"),
-            fg=C_ACTIVE_CYAN if self.creator_aspect == "9:16" else C_TEXT_MUTED,
-            bg="#0B384A" if self.creator_aspect == "9:16" else "#101622",
-            border=C_ACTIVE_CYAN if self.creator_aspect == "9:16" else "#1C2536",
         )
-        self.btn_c_9_16.pack(side="left", padx=ui_scale.s(3), ipady=ui_scale.s(3), ipadx=ui_scale.s(8))
+        self.btn_c_9_16.pack(side="left", padx=ui_scale.s(2), ipadx=ui_scale.s(8), ipady=ui_scale.s(2))
 
-        self.lbl_cr_preset = tk.Label(
+        tk.Label(
             self.nav_creator_frame,
-            text="PRESET:",
+            text="View:",
             font=ui_scale.f_meta,
-            fg=C_TEXT_DIM,
-            bg=C_HEADER_BG,
-        )
-        self.lbl_cr_preset.pack(side="left", padx=(ui_scale.s(12), ui_scale.s(6)))
+            fg=P["text_muted"],
+            bg=P["bg_topbar"],
+        ).pack(side="left", padx=(ui_scale.s(12), ui_scale.s(6)))
 
         self.creator_preset_btn_widgets: Dict[str, tk.Button] = {}
         for p_name in ["ALL", "AI", "CRYPTO", "STOCKS", "SIGNALS", "SYSTEM"]:
-            b = self._create_retro_button(
+            b = self._create_flat_button(
                 self.nav_creator_frame,
-                text=p_name,
+                text=p_name.title() if p_name != "AI" else "AI",
                 command=lambda p=p_name: self._apply_preset_shortcut(p),
-                fg=C_TEXT_MUTED,
-                bg="#101622",
-                border="#1C2536",
             )
-            b.pack(side="left", padx=ui_scale.s(3), ipady=ui_scale.s(3), ipadx=ui_scale.s(8))
+            b.pack(side="left", padx=ui_scale.s(2), ipadx=ui_scale.s(8), ipady=ui_scale.s(2))
             self.creator_preset_btn_widgets[p_name] = b
 
-        self.cr_spacer = tk.Frame(self.nav_creator_frame, bg=C_HEADER_BG)
-        self.cr_spacer.pack(side="left", fill="x", expand=True)
-
-        self.lbl_cr_title = tk.Label(
+        tk.Label(
             self.nav_creator_frame,
-            text="FILMING & CAPTURE VIEW",
+            text="Clean Capture View",
             font=ui_scale.f_meta,
-            fg=C_TEXT_DIM,
-            bg=C_HEADER_BG,
-        )
-        self.lbl_cr_title.pack(side="right", padx=ui_scale.grid_margin)
+            fg=P["text_muted"],
+            bg=P["bg_topbar"],
+        ).pack(side="right", padx=ui_scale.s(14))
 
     def _update_header_widgets(self):
-        """Update header widget colors, text, and active states."""
         target = getattr(self.config, "target_device", "minitoo").lower()
 
         if self.creator_mode:
             self.nav_normal_frame.pack_forget()
-            self.nav_creator_frame.pack(fill="x", padx=0, pady=ui_scale.s(6))
+            self.nav_creator_frame.pack(fill="x", pady=ui_scale.s(7))
 
-            asp_16 = (self.creator_aspect == "16:9")
-            self.btn_c_16_9._default_border = C_ACTIVE_CYAN if asp_16 else "#1C2536"
-            self.btn_c_16_9.config(
-                bg="#0B384A" if asp_16 else "#101622",
-                fg=C_ACTIVE_CYAN if asp_16 else C_TEXT_MUTED,
-                highlightbackground=self.btn_c_16_9._default_border,
-            )
-
-            asp_9 = (self.creator_aspect == "9:16")
-            self.btn_c_9_16._default_border = C_ACTIVE_CYAN if asp_9 else "#1C2536"
-            self.btn_c_9_16.config(
-                bg="#0B384A" if asp_9 else "#101622",
-                fg=C_ACTIVE_CYAN if asp_9 else C_TEXT_MUTED,
-                highlightbackground=self.btn_c_9_16._default_border,
-            )
+            for btn, active in ((self.btn_c_16_9, self.creator_aspect == "16:9"), (self.btn_c_9_16, self.creator_aspect == "9:16")):
+                btn._default_bg = P["accent_bg"] if active else P["bg_btn"]
+                btn._default_border = P["accent"] if active else P["border"]
+                btn.config(
+                    bg=btn._default_bg,
+                    fg=P["accent_soft"] if active else P["text_secondary"],
+                    highlightbackground=btn._default_border,
+                )
 
             for p_name, b in self.creator_preset_btn_widgets.items():
                 is_active = (self.config.active_preset == p_name)
-                b._default_border = C_ACTIVE_CYAN if is_active else "#1C2536"
+                b._default_bg = P["accent_bg"] if is_active else P["bg_btn"]
+                b._default_border = P["accent"] if is_active else P["border"]
                 b.config(
-                    bg="#0B384A" if is_active else "#101622",
-                    fg=C_ACTIVE_CYAN if is_active else C_TEXT_MUTED,
+                    bg=b._default_bg,
+                    fg=P["accent_soft"] if is_active else P["text_secondary"],
                     highlightbackground=b._default_border,
                 )
             return
 
-        # Normal Bar
         self.nav_creator_frame.pack_forget()
-        self.nav_normal_frame.pack(fill="x", padx=0, pady=ui_scale.s(6))
+        self.nav_normal_frame.pack(fill="x", padx=ui_scale.s(12), pady=ui_scale.s(7))
+
+        self.lbl_breadcrumb.config(text=NAV_LABELS.get(self.active_nav, "Overview"))
+
+        # Ditoo controls in top bar only when Ditoo is selected
+        if target == "ditoo":
+            if not self.frame_ditoo_nav.winfo_ismapped():
+                self.frame_ditoo_nav.pack(side="left", padx=(ui_scale.s(14), 0))
+            if self.config.ditoo_is_paused:
+                self.btn_ditoo_pause.config(text="▶ Resume", fg=P["amber_text"])
+            else:
+                self.btn_ditoo_pause.config(text="⏸ Pause", fg=P["green_text"])
+            self.btn_ditoo_rot.config(
+                text="Rot: On" if self.config.ditoo_auto_rotation else "Rot: Off",
+                fg=P["green_text"] if self.config.ditoo_auto_rotation else P["text_muted"],
+            )
+        else:
+            if self.frame_ditoo_nav.winfo_ismapped():
+                self.frame_ditoo_nav.pack_forget()
 
         dev_labels = {
-            "minitoo": "🖥 MiniToo ▼",
-            "ditoo": "👾 Ditoo ▼",
-            "preview": "👁 Dual ▼",
-            "desktop": "💻 Desktop ▼",
+            "minitoo": "MiniToo ▾",
+            "ditoo": "Ditoo ▾",
+            "preview": "Dual ▾",
+            "dual": "Dual ▾",
+            "desktop": "Desktop ▾",
+            "auto": "MiniToo ▾",
         }
-        self.btn_device.config(text=dev_labels.get(target, "🖥 MiniToo ▼"))
+        self.btn_device.config(text=dev_labels.get(target, "MiniToo ▾"))
 
-        if target == "ditoo":
-            self.frame_minitoo_nav.pack_forget()
-            self.frame_ditoo_nav.pack(side="left")
-
-            if self.config.ditoo_is_paused:
-                self.btn_ditoo_pause._default_border = C_AMBER
-                self.btn_ditoo_pause.config(
-                    text="▶ RESUME",
-                    fg=C_AMBER,
-                    bg="#261D0D",
-                    highlightbackground=C_AMBER,
-                )
-            else:
-                self.btn_ditoo_pause._default_border = "#1B4D36"
-                self.btn_ditoo_pause.config(
-                    text="⏸ PAUSE",
-                    fg=C_GREEN,
-                    bg="#0D261B",
-                    highlightbackground="#1B4D36",
-                )
-
-            if self.config.ditoo_auto_rotation:
-                self.btn_ditoo_rot._default_border = "#202A3C"
-                self.btn_ditoo_rot.config(
-                    text="ROT: ON",
-                    fg=C_GREEN,
-                    bg="#121A28",
-                    highlightbackground="#202A3C",
-                )
-            else:
-                self.btn_ditoo_rot._default_border = "#202A3C"
-                self.btn_ditoo_rot.config(
-                    text="ROT: OFF",
-                    fg=C_TEXT_MUTED,
-                    bg="#121A28",
-                    highlightbackground="#202A3C",
-                )
+        # Freshness indicator
+        last_u = getattr(self.state, "_last_update_time", 0.0)
+        if last_u > 0:
+            age = max(0, int(time.time() - last_u))
+            self.lbl_freshness.config(text=f"Sync {age}s" if age > 0 else "Sync live")
         else:
-            self.frame_ditoo_nav.pack_forget()
-            self.frame_minitoo_nav.pack(side="left")
+            self.lbl_freshness.config(text="Syncing…")
 
-            for p_name, b in self.preset_btn_widgets.items():
-                is_active = (self.config.active_preset == p_name and not self.focus_section)
-                b._default_border = C_ACTIVE_CYAN if is_active else "#1C2536"
-                b.config(
-                    bg="#0B384A" if is_active else "#101622",
-                    fg=C_ACTIVE_CYAN if is_active else C_TEXT_MUTED,
-                    highlightbackground=b._default_border,
-                )
-
-            if self.focus_section:
-                if not self.btn_focus_exit.winfo_ismapped():
-                    self.btn_focus_exit.pack(side="left", padx=(ui_scale.s(6), 0), ipady=ui_scale.s(3), ipadx=ui_scale.s(8))
-            else:
-                if self.btn_focus_exit.winfo_ismapped():
-                    self.btn_focus_exit.pack_forget()
-
-        auto_text = "⚡ AUTO: ON" if self.autostart_enabled else "⚡ AUTO: OFF"
-        if WindowsAutostart.MANUAL_LAUNCH_ONLY:
-            auto_text = "MANUAL ONLY"
-        auto_fg = C_GREEN if self.autostart_enabled else C_TEXT_MUTED
-        auto_bg = "#0E2419" if self.autostart_enabled else "#151B27"
-        auto_border = "#1E4733" if self.autostart_enabled else "#253047"
-        self.btn_auto._default_border = auto_border
-        self.btn_auto._active_border = C_GREEN if self.autostart_enabled else "#253047"
-        self.btn_auto.config(
-            text=auto_text,
-            fg=auto_fg,
-            bg=auto_bg,
-            highlightbackground=auto_border,
+        # Inspector toggle label
+        insp_visible = self._should_show_inspector()
+        self.btn_inspector_toggle.config(
+            text="◨ Inspector" if insp_visible else "◧ Inspector",
+            fg=P["accent_soft"] if insp_visible else P["text_muted"],
         )
 
+        # Device Status Pill
         if target == "desktop":
-            pill_text = "● DESKTOP DASHBOARD"
-            pill_color = C_ACTIVE_CYAN
-            pill_bg = "#09222E"
-            pill_border = "#13495F"
+            pill_text = "● Desktop Only"
+            fg, bg, bd = P["text_secondary"], P["bg_btn"], P["border"]
         elif target == "ditoo":
-            st = getattr(self.state, "ditoo_state", "CONNECTED" if self.state.ditoo_connected else "NOT FOUND").upper()
+            st = getattr(self.state, "ditoo_state", "OFFLINE").upper()
             if "CONNECTED" in st:
-                pill_color, pill_bg, pill_border = C_GREEN, "#0D261B", "#1B4D36"
-            elif "CONNECTING" in st or "RECONNECT" in st:
-                pill_color, pill_bg, pill_border = C_ACTIVE_CYAN, "#09222E", "#13495F"
-            elif "PAIR" in st or "BUSY" in st:
-                pill_color, pill_bg, pill_border = C_AMBER, "#2B1B10", "#5C3214"
-            elif "NOT FOUND" in st or "OFFLINE" in st or "BLUETOOTH OFF" in st:
-                pill_color, pill_bg, pill_border = C_RED, "#2A1111", "#4D1B1B"
+                fg, bg, bd = P["green_text"], P["green_bg"], P["green_border"]
+                pill_text = "● Ditoo · Connected"
+            elif "CONNECT" in st or "RECONNECT" in st:
+                fg, bg, bd = P["amber_text"], P["amber_bg"], P["amber_border"]
+                pill_text = f"⟳ Ditoo · {st.title()}"
             else:
-                pill_color, pill_bg, pill_border = C_TEXT_MUTED, "#181D26", "#2A3445"
-            pill_text = f"● DITOO: {st[:18]}"
-        elif target == "preview":
-            m_st = getattr(self.state, "minitoo_state", "CONNECTED" if self.state.minitoo_connected else "OFFLINE").upper()
-            d_st = getattr(self.state, "ditoo_state", "CONNECTED" if self.state.ditoo_connected else "OFFLINE").upper()
-            m_sym = "●" if "CONNECTED" in m_st else "○"
-            d_sym = "●" if "CONNECTED" in d_st else "○"
-            pill_text = f"DUAL: MINI {m_sym} | DITOO {d_sym}"
-            pill_color = C_ACTIVE_CYAN if (m_sym == "●" or d_sym == "●") else C_AMBER
-            pill_bg = "#09222E"
-            pill_border = "#13495F"
-        else: # minitoo
-            st = getattr(self.state, "minitoo_state", "CONNECTED" if self.state.minitoo_connected else "NOT FOUND").upper()
-            if "CONNECTED" in st:
-                pill_color, pill_bg, pill_border = C_GREEN, "#0D261B", "#1B4D36"
-            elif "CONNECTING" in st or "RECONNECT" in st:
-                pill_color, pill_bg, pill_border = C_ACTIVE_CYAN, "#09222E", "#13495F"
+                fg, bg, bd = P["red_text"], P["red_bg"], P["red_border"]
+                pill_text = f"○ Ditoo · {st.title()}"
+        else:
+            st = getattr(self.state, "minitoo_state", "OFFLINE").upper()
+            port_s = getattr(self.minitoo, "port", None) or self.config.minitoo_port or "AUTO"
+            if self.state.minitoo_connected or st == "CONNECTED":
+                fg, bg, bd = P["green_text"], P["green_bg"], P["green_border"]
+                pill_text = f"● {port_s} · Connected"
+            elif "CONNECT" in st or "RECONNECT" in st:
+                fg, bg, bd = P["amber_text"], P["amber_bg"], P["amber_border"]
+                pill_text = f"⟳ MiniToo · {st.title()}"
             elif "PAIR" in st or "BUSY" in st:
-                pill_color, pill_bg, pill_border = C_AMBER, "#2B1B10", "#5C3214"
-            elif "NOT FOUND" in st or "OFFLINE" in st or "BLUETOOTH OFF" in st:
-                pill_color, pill_bg, pill_border = C_RED, "#2A1111", "#4D1B1B"
+                fg, bg, bd = P["amber_text"], P["amber_bg"], P["amber_border"]
+                pill_text = f"● MiniToo · {st.title()}"
             else:
-                pill_color, pill_bg, pill_border = C_TEXT_MUTED, "#181D26", "#2A3445"
-            pill_text = f"● MINITOO: {st[:18]}"
+                fg, bg, bd = P["red_text"], P["red_bg"], P["red_border"]
+                pill_text = f"○ MiniToo · {st.title()}"
 
-        self.lbl_status_pill.config(
-            text=pill_text,
-            fg=pill_color,
-            bg=pill_bg,
-            highlightbackground=pill_border,
+        self.lbl_status_pill.config(text=pill_text, fg=fg, bg=bg, highlightbackground=bd)
+
+    # ==========================================================================
+    # COLLAPSIBLE LEFT SIDEBAR
+    # ==========================================================================
+    def _build_sidebar(self):
+        for w in self.sidebar_frame.winfo_children():
+            w.destroy()
+
+        w_px = ui_scale.sidebar_collapsed_w if self.sidebar_collapsed else ui_scale.sidebar_w
+        self.sidebar_frame.configure(width=w_px)
+        self.sidebar_frame.pack_propagate(False)
+
+        nav_container = tk.Frame(self.sidebar_frame, bg=P["bg_sidebar"])
+        nav_container.pack(side="top", fill="x", pady=(ui_scale.s(10), 0))
+
+        self.sidebar_nav_rows: Dict[str, Tuple[tk.Frame, tk.Frame, tk.Button]] = {}
+        for nav_id, icon, label in NAV_ITEMS:
+            row = tk.Frame(nav_container, bg=P["bg_sidebar"])
+            row.pack(fill="x", pady=ui_scale.s(1))
+
+            bar = tk.Frame(row, bg=P["bg_sidebar"], width=ui_scale.s(3))
+            bar.pack(side="left", fill="y")
+
+            btn_txt = icon if self.sidebar_collapsed else f"  {icon}   {label}"
+            btn = tk.Button(
+                row,
+                text=btn_txt,
+                command=lambda n=nav_id: self._switch_nav(n),
+                font=ui_scale.f_body_bold if nav_id == self.active_nav else ui_scale.f_body,
+                fg=P["accent_soft"] if nav_id == self.active_nav else P["text_secondary"],
+                bg=P["bg_active"] if nav_id == self.active_nav else P["bg_sidebar"],
+                activeforeground=P["text_bright"],
+                activebackground=P["bg_hover"],
+                relief="flat",
+                bd=0,
+                highlightthickness=0,
+                anchor="center" if self.sidebar_collapsed else "w",
+                padx=ui_scale.s(4) if self.sidebar_collapsed else ui_scale.s(8),
+                pady=ui_scale.s(7),
+                cursor="hand2",
+            )
+            btn.pack(side="left", fill="x", expand=True)
+
+            def _enter(e, nid=nav_id, b=btn):
+                if self.active_nav != nid:
+                    b.config(bg=P["bg_hover"], fg=P["text_primary"])
+
+            def _leave(e, nid=nav_id, b=btn):
+                if self.active_nav != nid:
+                    b.config(bg=P["bg_sidebar"], fg=P["text_secondary"])
+
+            btn.bind("<Enter>", _enter)
+            btn.bind("<Leave>", _leave)
+            self.sidebar_nav_rows[nav_id] = (row, bar, btn)
+
+        # Bottom shortcuts card (expanded only)
+        if not self.sidebar_collapsed:
+            foot = tk.Frame(self.sidebar_frame, bg=P["bg_sidebar"])
+            foot.pack(side="bottom", fill="x", padx=ui_scale.s(14), pady=ui_scale.s(12))
+
+            tk.Frame(foot, bg=P["border"], height=1).pack(fill="x", pady=(0, ui_scale.s(10)))
+            tk.Label(
+                foot, text="Shortcuts", font=ui_scale.f_badge, fg=P["text_secondary"], bg=P["bg_sidebar"]
+            ).pack(anchor="w", pady=(0, ui_scale.s(4)))
+
+            for desc, key in (("Views", "1–6"), ("Settings", "Ctrl+,"), ("Fullscreen", "F11")):
+                r = tk.Frame(foot, bg=P["bg_sidebar"])
+                r.pack(fill="x", pady=1)
+                tk.Label(r, text=desc, font=ui_scale.f_meta, fg=P["text_muted"], bg=P["bg_sidebar"]).pack(side="left")
+                tk.Label(r, text=key, font=ui_scale.f_mono_meta, fg=P["text_muted"], bg=P["bg_sidebar"]).pack(side="right")
+
+        self._update_sidebar_active()
+
+    def _update_sidebar_active(self):
+        for nav_id, (row, bar, btn) in getattr(self, "sidebar_nav_rows", {}).items():
+            active = (nav_id == self.active_nav)
+            bar.config(bg=P["accent"] if active else P["bg_sidebar"])
+            btn.config(
+                bg=P["bg_active"] if active else P["bg_sidebar"],
+                fg=P["accent_soft"] if active else P["text_secondary"],
+                font=ui_scale.f_body_bold if active else ui_scale.f_body,
+            )
+
+    def _toggle_sidebar(self):
+        self.sidebar_collapsed = not self.sidebar_collapsed
+        self.config.sidebar_collapsed = self.sidebar_collapsed
+        self.config.save()
+        self._build_sidebar()
+        self._render_gui(force=True)
+
+    # ==========================================================================
+    # PERSISTENT RIGHT-HAND MINITOO INSPECTOR (COLLAPSIBLE)
+    # ==========================================================================
+    def _should_show_inspector(self) -> bool:
+        if self.creator_mode:
+            return False
+        if self.config.target_device == "desktop":
+            return False
+        return not self.inspector_collapsed
+
+    def _toggle_inspector(self):
+        if self.config.target_device == "desktop":
+            # In desktop-only mode, clicking Inspector opens the device selector / switches back
+            self._open_device_panel()
+            return
+        self.inspector_collapsed = not self.inspector_collapsed
+        self.config.inspector_collapsed = self.inspector_collapsed
+        self.config.save()
+        self._layout_shell_columns()
+        self._render_gui(force=True)
+
+    def _build_inspector(self):
+        for w in self.inspector_frame.winfo_children():
+            w.destroy()
+
+        w_px = ui_scale.inspector_w
+        self.inspector_frame.configure(width=w_px)
+        self.inspector_frame.pack_propagate(False)
+
+        pad = ui_scale.s(12)
+
+        # 1. Inspector Header
+        hdr = tk.Frame(self.inspector_frame, bg=P["bg_topbar"])
+        hdr.pack(fill="x", padx=pad, pady=(pad, ui_scale.s(8)))
+
+        self.lbl_insp_title = tk.Label(
+            hdr, text="MiniToo Inspector", font=ui_scale.f_section_title, fg=P["text_primary"], bg=P["bg_topbar"]
         )
+        self.lbl_insp_title.pack(side="left")
+
+        btn_hide = tk.Button(
+            hdr,
+            text="✕",
+            command=self._toggle_inspector,
+            font=ui_scale.f_meta,
+            fg=P["text_muted"],
+            bg=P["bg_topbar"],
+            activeforeground=P["text_primary"],
+            activebackground=P["bg_hover"],
+            bd=0,
+            relief="flat",
+            cursor="hand2",
+        )
+        btn_hide.pack(side="right", padx=(ui_scale.s(6), 0))
+
+        self.lbl_insp_live = tk.Label(
+            hdr, text="● LIVE", font=ui_scale.mono(8, "bold"), fg=P["green_text"], bg=P["bg_topbar"]
+        )
+        self.lbl_insp_live.pack(side="right")
+
+        # 2. True 5:4 Retro Hardware Bezel (220x176 scaled — crisp retro MiniToo LCD)
+        bezel_outer = tk.Frame(
+            self.inspector_frame,
+            bg=P["bg_bezel"],
+            highlightbackground=P["border_bezel"],
+            highlightthickness=1,
+            padx=ui_scale.s(8),
+            pady=ui_scale.s(8),
+        )
+        bezel_outer.pack(fill="x", padx=pad)
+
+        self._lcd_w = ui_scale.s(220)
+        self._lcd_h = ui_scale.s(176)  # Exact 5:4 ratio matching 160x128 IPS!
+        self.lbl_lcd_img = tk.Label(
+            bezel_outer,
+            bg="#080C14",
+            width=self._lcd_w,
+            height=self._lcd_h,
+            bd=1,
+            relief="solid",
+        )
+        self.lbl_lcd_img.pack(anchor="center")
+
+        bezel_meta = tk.Frame(bezel_outer, bg=P["bg_bezel"])
+        bezel_meta.pack(fill="x", pady=(ui_scale.s(6), 0))
+        self.lbl_bezel_hw = tk.Label(
+            bezel_meta, text="160×128 IPS", font=ui_scale.f_mono_meta, fg=P["text_muted"], bg=P["bg_bezel"]
+        )
+        self.lbl_bezel_hw.pack(side="left")
+        self.lbl_bezel_page = tk.Label(
+            bezel_meta, text="Page 1/1", font=ui_scale.f_mono_meta, fg=P["text_muted"], bg=P["bg_bezel"]
+        )
+        self.lbl_bezel_page.pack(side="right")
+
+        # 3. Hardware Navigation Controls (Prev / Next / Cycle)
+        ctrl_row = tk.Frame(self.inspector_frame, bg=P["bg_topbar"])
+        ctrl_row.pack(fill="x", padx=pad, pady=(ui_scale.s(8), ui_scale.s(8)))
+
+        self.btn_insp_prev = self._create_flat_button(ctrl_row, text="◀ Prev", command=lambda: self._step_minitoo(-1))
+        self.btn_insp_prev.pack(side="left", fill="x", expand=True, padx=(0, ui_scale.s(3)), ipady=ui_scale.s(2))
+
+        self.btn_insp_next = self._create_flat_button(ctrl_row, text="Next ▶", command=lambda: self._step_minitoo(1))
+        self.btn_insp_next.pack(side="left", fill="x", expand=True, padx=ui_scale.s(3), ipady=ui_scale.s(2))
+
+        self.btn_insp_cycle = self._create_flat_button(ctrl_row, text="Cycle", command=self._toggle_minitoo_cycle)
+        self.btn_insp_cycle.pack(side="left", padx=(ui_scale.s(3), 0), ipadx=ui_scale.s(8), ipady=ui_scale.s(2))
+
+        # 4. Bottom Hardware Diagnostics & One-Click Recovery Footer
+        # Pack side="bottom" BEFORE the expanding page list so Fix connection is ALWAYS visible!
+        foot = tk.Frame(self.inspector_frame, bg=P["bg_topbar"])
+        foot.pack(side="bottom", fill="x", padx=pad, pady=(ui_scale.s(6), pad))
+
+        tk.Frame(foot, bg=P["border"], height=1).pack(fill="x", pady=(0, ui_scale.s(8)))
+
+        r1 = tk.Frame(foot, bg=P["bg_topbar"])
+        r1.pack(fill="x", pady=1)
+        tk.Label(r1, text="Transport", font=ui_scale.f_meta, fg=P["text_muted"], bg=P["bg_topbar"]).pack(side="left")
+        self.lbl_insp_port = tk.Label(r1, text="SPP · AUTO", font=ui_scale.f_mono_meta, fg=P["text_primary"], bg=P["bg_topbar"])
+        self.lbl_insp_port.pack(side="right")
+
+        r2 = tk.Frame(foot, bg=P["bg_topbar"])
+        r2.pack(fill="x", pady=1)
+        tk.Label(r2, text="Knob / Mode", font=ui_scale.f_meta, fg=P["text_muted"], bg=P["bg_topbar"]).pack(side="left")
+        self.lbl_insp_mode = tk.Label(r2, text="4Hz · Normal", font=ui_scale.f_mono_meta, fg=P["text_primary"], bg=P["bg_topbar"])
+        self.lbl_insp_mode.pack(side="right")
+
+        self.lbl_insp_feedback = tk.Label(
+            foot,
+            text="",
+            font=ui_scale.f_meta,
+            fg=P["text_muted"],
+            bg=P["bg_topbar"],
+            anchor="w",
+            wraplength=w_px - 2 * pad,
+            justify="left",
+        )
+        self.lbl_insp_feedback.pack(fill="x", pady=(ui_scale.s(3), ui_scale.s(4)))
+
+        btn_row = tk.Frame(foot, bg=P["bg_topbar"])
+        btn_row.pack(fill="x")
+
+        self.btn_insp_fix = self._create_flat_button(
+            btn_row,
+            text="Fix connection",
+            command=self._on_inline_fix_connection,
+            font=ui_scale.f_btn_bold,
+        )
+        self.btn_insp_fix.pack(side="left", fill="x", expand=True, padx=(0, ui_scale.s(4)), ipady=ui_scale.s(3))
+
+        self.btn_insp_bt = self._create_flat_button(
+            btn_row,
+            text="BT",
+            command=open_windows_bluetooth_settings,
+        )
+        self.btn_insp_bt.pack(side="left", padx=(0, ui_scale.s(4)), ipadx=ui_scale.s(7), ipady=ui_scale.s(3))
+
+        self.btn_insp_info = self._create_flat_button(
+            btn_row,
+            text="Info",
+            command=self._open_device_panel,
+        )
+        self.btn_insp_info.pack(side="left", ipadx=ui_scale.s(6), ipady=ui_scale.s(3))
+
+        # 5. Active Display Page Quick-Selector List (scrollable, fills remaining middle height)
+        tk.Label(
+            self.inspector_frame,
+            text="Active Display Page",
+            font=ui_scale.f_meta,
+            fg=P["text_muted"],
+            bg=P["bg_topbar"],
+        ).pack(anchor="w", padx=pad, pady=(ui_scale.s(2), ui_scale.s(4)))
+
+        list_wrap = tk.Frame(self.inspector_frame, bg=P["bg_topbar"])
+        list_wrap.pack(fill="both", expand=True, padx=pad)
+
+        self.insp_list_canvas = tk.Canvas(list_wrap, bg=P["bg_topbar"], highlightthickness=0, bd=0)
+        self.insp_list_frame = tk.Frame(self.insp_list_canvas, bg=P["bg_topbar"])
+        self.insp_list_frame.bind(
+            "<Configure>",
+            lambda e: self.insp_list_canvas.configure(scrollregion=self.insp_list_canvas.bbox("all")),
+        )
+        self.insp_list_win = self.insp_list_canvas.create_window((0, 0), window=self.insp_list_frame, anchor="nw")
+        self.insp_list_canvas.bind(
+            "<Configure>",
+            lambda e: self.insp_list_canvas.itemconfig(self.insp_list_win, width=e.width),
+        )
+        self.insp_list_canvas.pack(fill="both", expand=True)
+        self.insp_list_canvas.bind("<MouseWheel>", self._on_insp_mousewheel)
+
+        self._insp_page_rows: Dict[str, Tuple[tk.Frame, tk.Label, tk.Label]] = {}
+
+    def _on_insp_mousewheel(self, event):
+        if self.insp_list_canvas.winfo_exists():
+            self.insp_list_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+    def _get_inspector_page_list(self) -> List[str]:
+        active = self.config.get_active_pages()
+        # Hide unconfigured DGX Spark from the quick page selector
+        if not (self.config.dgx_host or "").strip():
+            active = [p for p in active if p != "dgx_spark"]
+        return active
+
+    def _format_page_mini_metric(self, page_id: str) -> str:
+        pd = self.state.get_page(page_id)
+        if not pd:
+            return "…"
+        if pd.is_offline:
+            return "Offline" if pd.badge != "NOT CONFIGURED" else "Unset"
+        if page_id in ("codex", "gemini"):
+            pm = pd.primary_metric
+            pct = pm.remaining_pct if (pm and pm.remaining_pct is not None) else (pm.pct if pm else None)
+            return f"{int(pct)}% left" if pct is not None else "N/A"
+        if page_id == "claude":
+            return "Auth OK" if (pd.extra_metrics and pd.extra_metrics[0].value != "Not Configured") else "N/A"
+        if page_id in ("btc", "eth", "sol", "doge", "pepe"):
+            return pd.primary_metric.value if pd.primary_metric else "…"
+        if page_id == "crypto":
+            return "5 coins"
+        if page_id == "local_pc":
+            return f"GPU {pd.primary_metric.value}" if pd.primary_metric else "…"
+        if page_id == "dgx_spark":
+            return f"GPU {pd.primary_metric.value}" if pd.primary_metric else "…"
+        if page_id in ("stocks_market_cap", "stocks_volatile"):
+            if pd.stocks_data:
+                top = pd.stocks_data[0]
+                return f"{top.symbol} {top.change_pct:+.1f}%"
+            return "Top 10"
+        if page_id == "signals":
+            if pd.signals_data:
+                return f"{int(round(pd.signals_data[0].yes_probability * 100))}% YES"
+            return "Odds"
+        if page_id == "services":
+            return pd.badge or "—"
+        if page_id == "coding":
+            return (pd.secondary_metric.value if pd.secondary_metric else "git")[:10]
+        if page_id == "ai_activity":
+            active_n = sum(1 for it in (pd.items_list or []) if it.get("working"))
+            return f"{active_n} active" if active_n else "Idle"
+        return pd.badge or ""
+
+    def _rebuild_inspector_page_list(self, pages: List[str]):
+        for w in self.insp_list_frame.winfo_children():
+            w.destroy()
+        self._insp_page_rows.clear()
+
+        for p_id in pages:
+            label = PAGE_LABELS.get(p_id, p_id.upper())
+            row = tk.Frame(self.insp_list_frame, bg=P["bg_topbar"], cursor="hand2")
+            row.pack(fill="x", pady=1)
+
+            lbl_name = tk.Label(
+                row,
+                text=label,
+                font=ui_scale.f_body,
+                fg=P["text_secondary"],
+                bg=P["bg_topbar"],
+                anchor="w",
+                padx=ui_scale.s(8),
+                pady=ui_scale.s(4),
+                cursor="hand2",
+            )
+            lbl_name.pack(side="left", fill="x", expand=True)
+
+            lbl_val = tk.Label(
+                row,
+                text="…",
+                font=ui_scale.f_mono_meta,
+                fg=P["text_muted"],
+                bg=P["bg_topbar"],
+                anchor="e",
+                padx=ui_scale.s(8),
+                pady=ui_scale.s(4),
+                cursor="hand2",
+            )
+            lbl_val.pack(side="right")
+
+            def _click(_e, pid=p_id):
+                self._send_page_to_minitoo(pid)
+
+            def _enter(_e, pid=p_id, r=row, ln=lbl_name, lv=lbl_val):
+                if self.state.minitoo_active_page != pid:
+                    r.config(bg=P["bg_hover"])
+                    ln.config(bg=P["bg_hover"], fg=P["text_primary"])
+                    lv.config(bg=P["bg_hover"])
+
+            def _leave(_e, pid=p_id, r=row, ln=lbl_name, lv=lbl_val):
+                if self.state.minitoo_active_page != pid:
+                    r.config(bg=P["bg_topbar"])
+                    ln.config(bg=P["bg_topbar"], fg=P["text_secondary"])
+                    lv.config(bg=P["bg_topbar"])
+
+            for w in (row, lbl_name, lbl_val):
+                w.bind("<Button-1>", _click)
+                w.bind("<Enter>", _enter)
+                w.bind("<Leave>", _leave)
+
+            self._insp_page_rows[p_id] = (row, lbl_name, lbl_val)
+
+    def _update_inspector_widgets(self):
+        if not self._should_show_inspector():
+            return
+
+        target = getattr(self.config, "target_device", "minitoo").lower()
+        is_ditoo = (target == "ditoo")
+
+        if is_ditoo:
+            self.lbl_insp_title.config(text="Ditoo Inspector")
+            conn = self.state.ditoo_connected
+            st = getattr(self.state, "ditoo_state", "OFFLINE").upper()
+            if conn:
+                self.lbl_insp_live.config(text="● LIVE", fg=P["green_text"])
+            elif "CONNECT" in st or "RECONNECT" in st:
+                self.lbl_insp_live.config(text="⟳ SYNC", fg=P["amber_text"])
+            else:
+                self.lbl_insp_live.config(text="○ OFFLINE", fg=P["red_text"])
+
+            active_img = self.state.ditoo_active_frame
+            if active_img is None:
+                active_img = Crypto16Renderer.render_icon_frame(self.state.ditoo_active_asset or "BTC")
+            scaled = active_img.resize((self._lcd_h, self._lcd_h), Image.Resampling.NEAREST)
+            self._ditoo_photo = ImageTk.PhotoImage(scaled)
+            self.lbl_lcd_img.config(image=self._ditoo_photo, text="")
+            self.lbl_bezel_hw.config(text="16×16 Matrix")
+            self.lbl_bezel_page.config(text=f"{self.state.ditoo_active_asset} · {self.state.ditoo_active_frame_type}")
+            self.lbl_insp_port.config(text=f"BLE · {self.config.ditoo_mac or 'Auto-scan'}")
+            self.lbl_insp_mode.config(text=f"Bright {self.config.ditoo_brightness}%")
+            return
+
+        # MiniToo / Dual Inspector
+        self.lbl_insp_title.config(text="MiniToo Inspector" if target != "preview" else "Dual Inspector")
+        is_conn = self.state.minitoo_connected
+        st = getattr(self.state, "minitoo_state", "OFFLINE").upper()
+        if is_conn:
+            self.lbl_insp_live.config(text="● LIVE", fg=P["green_text"])
+        elif "CONNECT" in st or "RECONNECT" in st:
+            self.lbl_insp_live.config(text="⟳ SYNC", fg=P["amber_text"])
+        elif "PAIR" in st or "BUSY" in st:
+            self.lbl_insp_live.config(text=f"● {st[:8]}", fg=P["amber_text"])
+        else:
+            self.lbl_insp_live.config(text="○ OFFLINE", fg=P["red_text"])
+
+        # True 5:4 crisp retro pixel LCD preview
+        mini_img = self.minitoo._render_active_frame()
+        if mini_img is not None:
+            scaled = mini_img.resize((self._lcd_w, self._lcd_h), Image.Resampling.NEAREST)
+            self._minitoo_photo = ImageTk.PhotoImage(scaled)
+            self.lbl_lcd_img.config(image=self._minitoo_photo, text="")
+        else:
+            self.lbl_lcd_img.config(
+                image="",
+                text="Syncing frame…",
+                fg=P["text_muted"],
+                font=ui_scale.f_mono_meta,
+                compound="center",
+            )
+
+        pages = self._get_inspector_page_list()
+        active_p = self.state.minitoo_active_page
+        idx = (pages.index(active_p) + 1) if active_p in pages else 1
+        self.lbl_bezel_hw.config(text="160×128 IPS")
+        self.lbl_bezel_page.config(text=f"Page {idx}/{max(1, len(pages))}")
+
+        # Cycle button highlight
+        if self.config.auto_cycle:
+            self.btn_insp_cycle._default_bg = P["accent_bg"]
+            self.btn_insp_cycle._default_border = P["accent"]
+            self.btn_insp_cycle.config(text="Cycle: On", fg=P["accent_soft"], bg=P["accent_bg"], highlightbackground=P["accent"])
+        else:
+            self.btn_insp_cycle._default_bg = P["bg_btn"]
+            self.btn_insp_cycle._default_border = P["border"]
+            self.btn_insp_cycle.config(text="Cycle", fg=P["text_primary"], bg=P["bg_btn"], highlightbackground=P["border"])
+
+        # Quick-selector page list (rebuild only if page set changed)
+        pages_sig = tuple(pages)
+        if pages_sig != self._last_inspector_pages_sig:
+            self._last_inspector_pages_sig = pages_sig
+            self._rebuild_inspector_page_list(pages)
+
+        for p_id, (row, lbl_name, lbl_val) in self._insp_page_rows.items():
+            is_act = (p_id == active_p)
+            bg = P["bg_active"] if is_act else P["bg_topbar"]
+            fg_n = P["accent_soft"] if is_act else P["text_secondary"]
+            fg_v = P["accent_soft"] if is_act else P["text_muted"]
+            row.config(bg=bg)
+            lbl_name.config(bg=bg, fg=fg_n, font=ui_scale.f_body_bold if is_act else ui_scale.f_body)
+            lbl_val.config(bg=bg, fg=fg_v, text=self._format_page_mini_metric(p_id))
+
+        # Bottom telemetry
+        port_s = getattr(self.minitoo, "port", None) or self.config.minitoo_port or "AUTO"
+        self.lbl_insp_port.config(text=f"SPP · {port_s}" if is_conn else f"{st.title()} ({port_s})")
+        mode_s = "Low Int" if getattr(self.config, "minitoo_bt_mode", "NORMAL") == "LOW_INTERFERENCE" else "Normal"
+        hz_s = "Off" if not getattr(self.config, "minitoo_knob_enabled", True) else ("2.8Hz" if mode_s == "Low Int" else "4Hz")
+        self.lbl_insp_mode.config(text=f"{hz_s} · {mode_s}")
+
+        # Feedback line & Fix button styling
+        if self._fix_inline_msg:
+            self.lbl_insp_feedback.config(text=self._fix_inline_msg, fg=self._fix_inline_color)
+        else:
+            self.lbl_insp_feedback.config(text="")
+
+        if self._fixing_inline:
+            self.btn_insp_fix.config(state="disabled", text="Fixing…", bg=P["amber_bg"], fg=P["amber_text"])
+        elif not is_conn:
+            self.btn_insp_fix._default_bg = P["accent_btn"]
+            self.btn_insp_fix._hover_bg = P["accent_btn_hover"]
+            self.btn_insp_fix._default_border = P["accent"]
+            self.btn_insp_fix.config(
+                state="normal",
+                text="Fix connection",
+                bg=P["accent_btn"],
+                fg="#FFFFFF",
+                highlightbackground=P["accent"],
+            )
+        else:
+            self.btn_insp_fix._default_bg = P["bg_btn"]
+            self.btn_insp_fix._hover_bg = P["bg_btn_hover"]
+            self.btn_insp_fix._default_border = P["border"]
+            self.btn_insp_fix.config(
+                state="normal",
+                text="Fix connection",
+                bg=P["bg_btn"],
+                fg=P["text_primary"],
+                highlightbackground=P["border"],
+            )
+
+    def _on_inline_fix_connection(self):
+        if self._fixing_inline or not self.minitoo:
+            return
+        self._fixing_inline = True
+        self._fix_inline_msg = "Starting recovery…"
+        self._fix_inline_color = P["accent_soft"]
+        self._update_inspector_widgets()
+
+        def on_prog(msg: str):
+            if not self._closing:
+                try:
+                    self.root.after(0, lambda m=msg: self._set_inline_fix_msg(m, P["accent_soft"]))
+                except tk.TclError:
+                    pass
+
+        def worker():
+            try:
+                res = self.minitoo.fix_connection(progress_cb=on_prog)
+            except Exception as e:
+                res = {"ok": False, "summary": f"Recovery error: {e}"}
+            if not self._closing:
+                try:
+                    self.root.after(0, lambda r=res: self._finish_inline_fix(r))
+                except tk.TclError:
+                    pass
+
+        threading.Thread(target=worker, daemon=True, name="InspectorFixConnection").start()
+
+    def _set_inline_fix_msg(self, msg: str, color: str):
+        self._fix_inline_msg = msg
+        self._fix_inline_color = color
+        self._update_inspector_widgets()
+
+    def _finish_inline_fix(self, res: Dict[str, Any]):
+        self._fixing_inline = False
+        if res.get("ok"):
+            self._fix_inline_msg = f"Restored on {res.get('port', 'MiniToo')}."
+            self._fix_inline_color = P["green_text"]
+        else:
+            self._fix_inline_msg = res.get("summary", "Could not connect.")
+            self._fix_inline_color = P["amber_text"]
+            if res.get("needs_bt_settings"):
+                open_windows_bluetooth_settings()
+        self._update_header_widgets()
+        self._update_inspector_widgets()
+        self._render_gui(force=True)
+
+    # ==========================================================================
+    # SHELL COLUMN LAYOUT
+    # ==========================================================================
+    def _layout_shell_columns(self):
+        for w in (
+            self.sidebar_frame,
+            self.sidebar_divider,
+            self.inspector_frame,
+            self.inspector_divider,
+            self.center_frame,
+        ):
+            w.pack_forget()
+
+        if not self.creator_mode:
+            self.sidebar_frame.pack(side="left", fill="y")
+            self.sidebar_divider.pack(side="left", fill="y")
+
+        if self._should_show_inspector():
+            self.inspector_frame.pack(side="right", fill="y")
+            self.inspector_divider.pack(side="right", fill="y")
+
+        self.center_frame.pack(side="left", fill="both", expand=True)
+
+        # Toggle between scrollable Canvas (data views) and inline Settings frame
+        if not self.creator_mode and self.active_nav == "settings":
+            self.canvas_holder.pack_forget()
+            self._ensure_inline_settings_built()
+            self.inline_settings_holder.pack(fill="both", expand=True)
+        else:
+            self.inline_settings_holder.pack_forget()
+            self.canvas_holder.pack(fill="both", expand=True)
+
+    # ==========================================================================
+    # INLINE SETTINGS VIEW (OPTION B NATIVE CONTROLS)
+    # ==========================================================================
+    def _ensure_inline_settings_built(self):
+        for w in self.inline_settings_holder.winfo_children():
+            w.destroy()
+
+        sc_canvas = tk.Canvas(self.inline_settings_holder, bg=P["bg_base"], highlightthickness=0, bd=0)
+        sc_bar = tk.Scrollbar(self.inline_settings_holder, orient="vertical", command=sc_canvas.yview, width=10)
+        sc_inner = tk.Frame(sc_canvas, bg=P["bg_base"])
+        sc_inner.bind("<Configure>", lambda e: sc_canvas.configure(scrollregion=sc_canvas.bbox("all")))
+        win_id = sc_canvas.create_window((0, 0), window=sc_inner, anchor="nw")
+        sc_canvas.bind("<Configure>", lambda e: sc_canvas.itemconfig(win_id, width=e.width))
+        sc_canvas.configure(yscrollcommand=sc_bar.set)
+        sc_canvas.pack(side="left", fill="both", expand=True)
+        sc_bar.pack(side="right", fill="y")
+        sc_canvas.bind("<MouseWheel>", lambda e: sc_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"))
+
+        pad = ui_scale.s(16)
+        body = tk.Frame(sc_inner, bg=P["bg_base"])
+        body.pack(fill="both", expand=True, padx=pad, pady=pad)
+
+        # Header row
+        hdr = tk.Frame(body, bg=P["bg_base"])
+        hdr.pack(fill="x", pady=(0, ui_scale.s(12)))
+        tk.Label(hdr, text="Settings", font=ui_scale.f_page_title, fg=P["text_bright"], bg=P["bg_base"]).pack(side="left")
+        self.lbl_inline_save_msg = tk.Label(hdr, text="", font=ui_scale.f_meta, fg=P["green_text"], bg=P["bg_base"])
+        self.lbl_inline_save_msg.pack(side="right", padx=(0, ui_scale.s(10)))
+
+        # Bound Tk variables
+        self._s_port = tk.StringVar(value=self.config.minitoo_port or "AUTO")
+        self._s_bt_mode = tk.StringVar(value=getattr(self.config, "minitoo_bt_mode", "NORMAL"))
+        self._s_poll_rate = tk.StringVar(value=getattr(self.config, "minitoo_poll_rate", "AUTO"))
+        self._s_knob = tk.BooleanVar(value=getattr(self.config, "minitoo_knob_enabled", True))
+        self._s_cycle = tk.BooleanVar(value=self.config.auto_cycle)
+        self._s_interval = tk.StringVar(value=str(round(self.config.rotation_interval, 1)))
+        self._s_scale = tk.StringVar(value=getattr(self.config, "ui_scale", "AUTO"))
+        self._s_dgx = tk.StringVar(value=self.config.dgx_host or "")
+        self._s_repo = tk.StringVar(value=self.config.coding_repo_path or ".")
+        self._s_ditoo_mac = tk.StringVar(value=self.config.ditoo_mac or "")
+        self._s_ditoo_tickers = tk.StringVar(value=",".join(self.config.ditoo_stock_tickers))
+        self._s_minitoo_pages: Dict[str, tk.BooleanVar] = {
+            p: tk.BooleanVar(value=self.config.enabled_cards_minitoo.get(p, True)) for p in ALL_PAGE_IDS
+        }
+
+        def make_panel(parent, title: str) -> tk.Frame:
+            box = tk.Frame(parent, bg=P["bg_panel"], highlightbackground=P["border"], highlightthickness=1)
+            box.pack(fill="x", pady=(0, ui_scale.s(12)))
+            ph = tk.Frame(box, bg=P["bg_panel_hdr"])
+            ph.pack(fill="x")
+            tk.Label(ph, text=title, font=ui_scale.f_section_title, fg=P["text_primary"], bg=P["bg_panel_hdr"]).pack(
+                side="left", padx=ui_scale.s(12), pady=ui_scale.s(8)
+            )
+            tk.Frame(box, bg=P["border"], height=1).pack(fill="x")
+            inner = tk.Frame(box, bg=P["bg_panel"])
+            inner.pack(fill="x", padx=ui_scale.s(12), pady=ui_scale.s(10))
+            return inner
+
+        def add_opt_row(parent, label_txt: str, var: tk.StringVar, options: List[str]):
+            r = tk.Frame(parent, bg=P["bg_panel"])
+            r.pack(fill="x", pady=ui_scale.s(4))
+            tk.Label(r, text=label_txt, font=ui_scale.f_body, fg=P["text_secondary"], bg=P["bg_panel"], width=22, anchor="w").pack(side="left")
+            om = tk.OptionMenu(r, var, *options)
+            om.config(
+                bg=P["bg_input"],
+                fg=P["text_primary"],
+                activebackground=P["bg_hover"],
+                activeforeground=P["text_bright"],
+                font=ui_scale.f_mono_body,
+                highlightthickness=1,
+                highlightbackground=P["border"],
+                bd=0,
+            )
+            om["menu"].config(bg=P["bg_panel"], fg=P["text_primary"], font=ui_scale.f_mono_body)
+            om.pack(side="left")
+
+        def add_entry_row(parent, label_txt: str, var: tk.StringVar, hint: str = ""):
+            r = tk.Frame(parent, bg=P["bg_panel"])
+            r.pack(fill="x", pady=ui_scale.s(4))
+            tk.Label(r, text=label_txt, font=ui_scale.f_body, fg=P["text_secondary"], bg=P["bg_panel"], width=22, anchor="w").pack(side="left")
+            ent = tk.Entry(
+                r,
+                textvariable=var,
+                font=ui_scale.f_mono_body,
+                bg=P["bg_input"],
+                fg=P["text_primary"],
+                insertbackground=P["accent"],
+                relief="flat",
+                highlightthickness=1,
+                highlightbackground=P["border"],
+                highlightcolor=P["accent"],
+                width=28,
+            )
+            ent.pack(side="left", ipady=ui_scale.s(3), ipadx=ui_scale.s(5))
+            if hint:
+                tk.Label(r, text=hint, font=ui_scale.f_meta, fg=P["text_muted"], bg=P["bg_panel"]).pack(side="left", padx=ui_scale.s(8))
+
+        # 1. Hardware & Bluetooth Panel
+        hw = make_panel(body, "MiniToo Hardware & Bluetooth")
+        ports = ["AUTO"] + [p["device"] for p in get_all_com_ports()]
+        if self.config.minitoo_port and self.config.minitoo_port not in ports:
+            ports.append(self.config.minitoo_port)
+        add_opt_row(hw, "Serial COM port", self._s_port, ports)
+        add_opt_row(hw, "Audio coexistence mode", self._s_bt_mode, ["NORMAL", "LOW_INTERFERENCE"])
+        add_opt_row(hw, "Knob poll rate", self._s_poll_rate, ["AUTO", "2Hz", "3Hz", "4Hz", "5Hz"])
+        add_entry_row(hw, "Auto-cycle interval (s)", self._s_interval, "Seconds per page when Auto-cycle is on")
+
+        chk_row = tk.Frame(hw, bg=P["bg_panel"])
+        chk_row.pack(fill="x", pady=(ui_scale.s(6), ui_scale.s(4)))
+        tk.Checkbutton(
+            chk_row, text="Enable rotary knob navigation", variable=self._s_knob,
+            font=ui_scale.f_body, fg=P["text_primary"], bg=P["bg_panel"],
+            selectcolor=P["bg_input"], activebackground=P["bg_panel"], activeforeground=P["text_bright"],
+        ).pack(side="left", padx=(0, ui_scale.s(18)))
+        tk.Checkbutton(
+            chk_row, text="Auto-cycle MiniToo pages", variable=self._s_cycle,
+            font=ui_scale.f_body, fg=P["text_primary"], bg=P["bg_panel"],
+            selectcolor=P["bg_input"], activebackground=P["bg_panel"], activeforeground=P["text_bright"],
+        ).pack(side="left")
+
+        act_row = tk.Frame(hw, bg=P["bg_panel"])
+        act_row.pack(fill="x", pady=(ui_scale.s(8), 0))
+        self._create_flat_button(
+            act_row, text="Fix connection", command=self._on_inline_fix_connection,
+            fg="#FFFFFF", bg=P["accent_btn"], active_bg=P["accent_btn_hover"], border=P["accent"], font=ui_scale.f_btn_bold
+        ).pack(side="left", padx=(0, ui_scale.s(6)), ipadx=ui_scale.s(10), ipady=ui_scale.s(3))
+        self._create_flat_button(
+            act_row, text="Force Channel 5", command=self._on_inline_force_ch5
+        ).pack(side="left", padx=(0, ui_scale.s(6)), ipadx=ui_scale.s(8), ipady=ui_scale.s(3))
+        self._create_flat_button(
+            act_row, text="Bluetooth Settings", command=open_windows_bluetooth_settings
+        ).pack(side="left", padx=(0, ui_scale.s(6)), ipadx=ui_scale.s(8), ipady=ui_scale.s(3))
+        self._create_flat_button(
+            act_row, text="Device Diagnostics", command=self._open_device_panel
+        ).pack(side="left", ipadx=ui_scale.s(8), ipady=ui_scale.s(3))
+
+        # 2. Optional Integrations Panel
+        integ = make_panel(body, "Optional Integrations & Workspace")
+        add_entry_row(integ, "Remote GPU SSH host", self._s_dgx, "Leave blank to hide (e.g. dgx)")
+        add_entry_row(integ, "Active Git workspace", self._s_repo, "Local repository path")
+        add_entry_row(integ, "Ditoo BLE MAC", self._s_ditoo_mac, "Optional; leave blank to auto-scan")
+        add_entry_row(integ, "Ditoo stock tickers", self._s_ditoo_tickers, "Comma-separated")
+
+        integ_btns = tk.Frame(integ, bg=P["bg_panel"])
+        integ_btns.pack(fill="x", pady=(ui_scale.s(6), 0))
+        self._create_flat_button(
+            integ_btns,
+            text="Claude Account Diagnostics",
+            command=lambda: ClaudeAccountsDialog(self.root, self.config),
+        ).pack(side="left", ipadx=ui_scale.s(10), ipady=ui_scale.s(3))
+
+        # 3. Display & Scale Panel
+        disp = make_panel(body, "Desktop Appearance & Scale")
+        add_opt_row(disp, "Desktop UI scale", self._s_scale, UI_SCALE_OPTIONS)
+        tk.Label(
+            disp,
+            text="AUTO derives scale from Windows display DPI (100%–200%). Manual-launch-only policy active.",
+            font=ui_scale.f_meta,
+            fg=P["text_muted"],
+            bg=P["bg_panel"],
+        ).pack(anchor="w", pady=(ui_scale.s(4), 0))
+
+        # 4. MiniToo Enabled Pages Grid
+        pages_p = make_panel(body, "MiniToo Display Rotation Pages")
+        pg_grid = tk.Frame(pages_p, bg=P["bg_panel"])
+        pg_grid.pack(fill="x")
+        for idx, p_id in enumerate(ALL_PAGE_IDS):
+            r_idx = idx // 3
+            c_idx = idx % 3
+            cb = tk.Checkbutton(
+                pg_grid,
+                text=PAGE_LABELS.get(p_id, p_id),
+                variable=self._s_minitoo_pages[p_id],
+                font=ui_scale.f_body,
+                fg=P["text_primary"],
+                bg=P["bg_panel"],
+                selectcolor=P["bg_input"],
+                activebackground=P["bg_panel"],
+                activeforeground=P["text_bright"],
+                anchor="w",
+            )
+            cb.grid(row=r_idx, column=c_idx, sticky="w", padx=ui_scale.s(8), pady=ui_scale.s(2))
+
+        # Save bar
+        save_bar = tk.Frame(body, bg=P["bg_base"])
+        save_bar.pack(fill="x", pady=(ui_scale.s(4), ui_scale.s(12)))
+        self._create_flat_button(
+            save_bar,
+            text="Save Settings",
+            command=self._save_inline_settings,
+            fg="#FFFFFF",
+            bg=P["accent_btn"],
+            active_bg=P["accent_btn_hover"],
+            border=P["accent"],
+            font=ui_scale.f_btn_bold,
+        ).pack(side="left", ipadx=ui_scale.s(14), ipady=ui_scale.s(4))
+
+        self._create_flat_button(
+            save_bar,
+            text="Advanced Modal…",
+            command=self._open_settings,
+        ).pack(side="right", ipadx=ui_scale.s(10), ipady=ui_scale.s(4))
+
+        self._settings_built = True
+
+    def _on_inline_force_ch5(self):
+        ok = self.minitoo.force_channel_5() if self.minitoo else False
+        if hasattr(self, "lbl_inline_save_msg"):
+            self.lbl_inline_save_msg.config(
+                text="Channel 5 re-entered." if ok else "MiniToo not connected.",
+                fg=P["green_text"] if ok else P["amber_text"],
+            )
+
+    def _save_inline_settings(self):
+        self.config.minitoo_port = self._s_port.get().strip() or "AUTO"
+        self.config.minitoo_bt_mode = self._s_bt_mode.get().strip() or "NORMAL"
+        self.config.minitoo_poll_rate = self._s_poll_rate.get().strip() or "AUTO"
+        self.config.minitoo_knob_enabled = bool(self._s_knob.get())
+        self.config.auto_cycle = bool(self._s_cycle.get())
+        try:
+            self.config.rotation_interval = float(self._s_interval.get())
+        except ValueError:
+            self.config.rotation_interval = 4.0
+
+        scale_changed = (self._s_scale.get().strip() != self.config.ui_scale)
+        self.config.ui_scale = self._s_scale.get().strip() or "AUTO"
+        self.config.dgx_host = self._s_dgx.get().strip()
+        self.config.coding_repo_path = self._s_repo.get().strip() or "."
+        self.config.ditoo_mac = self._s_ditoo_mac.get().strip()
+        self.config.ditoo_stock_tickers = [t.strip().upper() for t in self._s_ditoo_tickers.get().split(",") if t.strip()]
+        self.config.enabled_cards_minitoo = {p: bool(v.get()) for p, v in self._s_minitoo_pages.items()}
+        self.config.save()
+
+        ui_scale.update_setting(self.config.ui_scale)
+        self.engine.update_config(self.config)
+        self.minitoo.update_config(self.config)
+        self.ditoo.update_config(self.config)
+
+        if scale_changed:
+            self._build_header_widgets()
+            self._build_sidebar()
+            self._build_inspector()
+            self._layout_shell_columns()
+
+        self._last_inspector_pages_sig = None
+        self._render_gui(force=True)
+        if hasattr(self, "lbl_inline_save_msg") and self.lbl_inline_save_msg.winfo_exists():
+            self.lbl_inline_save_msg.config(text="Settings saved.", fg=P["green_text"])
+
+    # ==========================================================================
+    # ACTIONS & NAVIGATION
+    # ==========================================================================
+    def _show_first_run(self):
+        FirstRunDialog(
+            self.root,
+            self.config,
+            on_open_dashboard=self._on_first_run_complete,
+            minitoo_controller=self.minitoo,
+        )
+
+    def _on_first_run_complete(self):
+        self._sync_hardware_workers()
+        self._layout_shell_columns()
+        self._render_gui(force=True)
+
+    def _on_state_event(self, event_type: str, data: Any):
+        if event_type in (
+            "page_updated",
+            "minitoo_status_changed",
+            "minitoo_page_changed",
+            "ditoo_status_changed",
+            "ditoo_frame_updated",
+            "device_target_changed",
+        ):
+            self._data_version += 1
+            if not self._closing:
+                try:
+                    self.root.after_idle(self._render_gui)
+                except tk.TclError:
+                    pass
+
+    def _on_window_configure(self, event):
+        if event.widget == self.root:
+            cur_size = (event.width, event.height)
+            if self._last_win_size == cur_size:
+                return
+            self._last_win_size = cur_size
+            if self._resize_job:
+                try:
+                    self.root.after_cancel(self._resize_job)
+                except Exception:
+                    pass
+            self._resize_job = self.root.after(45, lambda: self._render_gui(force=True))
+
+    def _on_mousewheel(self, event):
+        if self.canvas.winfo_exists():
+            self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+    def _switch_nav(self, nav_id: str):
+        if nav_id not in NAV_LABELS:
+            return
+        self.active_nav = nav_id
+        self.config.active_nav = nav_id
+        self.config.save()
+        self._update_sidebar_active()
+        self._layout_shell_columns()
+        self.canvas.yview_moveto(0.0)
+        self._render_gui(force=True)
+
+    def _on_number_shortcut(self, nav_id: str, preset: str, watch: Optional[str] = None):
+        # Don't steal number keys when typing in an Entry widget
+        foc = self.root.focus_get()
+        if isinstance(foc, (tk.Entry, tk.Text)):
+            return
+        if self.creator_mode:
+            self._apply_preset_shortcut(preset)
+            return
+        if watch:
+            self.watch_tab = watch
+        self._switch_nav(nav_id)
+
+    def _apply_preset_shortcut(self, preset_name: str):
+        self.config.apply_preset(preset_name)
+        self.focus_section = None
+        self.config.focus_section = None
+        self.config.save()
+        self._render_gui(force=True)
+
+    def _send_page_to_minitoo(self, page_id: str):
+        if page_id in ALL_PAGE_IDS:
+            self.minitoo.push_page(page_id)
+            self._data_version += 1
+            self._render_gui(force=True)
+
+    def _step_minitoo(self, delta: int):
+        pages = self._get_inspector_page_list()
+        if not pages:
+            return
+        cur = self.state.minitoo_active_page
+        idx = pages.index(cur) if cur in pages else 0
+        self._send_page_to_minitoo(pages[(idx + delta) % len(pages)])
+
+    def _toggle_minitoo_cycle(self):
+        self.config.auto_cycle = not self.config.auto_cycle
+        self.config.save()
+        self.minitoo.update_config(self.config)
+        self._update_inspector_widgets()
+
+    def _toggle_fullscreen(self):
+        self.is_fullscreen = not self.is_fullscreen
+        try:
+            self.root.attributes("-fullscreen", self.is_fullscreen)
+        except Exception:
+            pass
+        self._render_gui(force=True)
+
+    def _on_escape(self):
+        if self.is_fullscreen:
+            self.is_fullscreen = False
+            try:
+                self.root.attributes("-fullscreen", False)
+            except Exception:
+                pass
+            self._render_gui(force=True)
+            return
+        if self.creator_mode:
+            self._exit_creator()
+            return
 
     def _open_device_panel(self):
         DevicePanelDialog(
@@ -812,60 +1688,61 @@ class DesktopDashboardApp:
         )
 
     def _refresh_device_ui(self):
-        self._update_header_widgets()
-        self._render_gui()
+        self._sync_hardware_workers()
+        self._layout_shell_columns()
+        self._render_gui(force=True)
 
     def _on_device_btn_clicked(self):
         menu = tk.Menu(
             self.root,
             tearoff=0,
-            bg="#111622",
-            fg=C_TEXT_WHITE,
-            activebackground="#1A273D",
-            activeforeground=C_ACTIVE_CYAN,
-            font=ui_scale.f_btn,
+            bg=P["bg_panel"],
+            fg=P["text_primary"],
+            activebackground=P["bg_active"],
+            activeforeground=P["accent_soft"],
+            font=ui_scale.f_body,
         )
-        menu.add_command(label="🖥 MiniToo (160x128 LCD)", command=lambda: self._select_device("minitoo"))
-        menu.add_command(label="👾 Ditoo (16x16 Matrix)", command=lambda: self._select_device("ditoo"))
-        menu.add_command(label="👁 Dual Preview (Both Displays)", command=lambda: self._select_device("preview"))
-        menu.add_command(label="💻 Desktop Dashboard Only", command=lambda: self._select_device("desktop"))
+        menu.add_command(label="MiniToo (160×128 LCD)", command=lambda: self._select_device("minitoo"))
+        menu.add_command(label="Ditoo (16×16 Matrix)", command=lambda: self._select_device("ditoo"))
+        menu.add_command(label="Dual Preview (MiniToo + Ditoo)", command=lambda: self._select_device("preview"))
+        menu.add_command(label="Desktop Only (No Hardware)", command=lambda: self._select_device("desktop"))
         try:
-            root_x = self.btn_device.winfo_rootx()
-            root_y = self.btn_device.winfo_rooty() + self.btn_device.winfo_height() + 2
-            menu.tk_popup(root_x, root_y)
+            rx = self.btn_device.winfo_rootx()
+            ry = self.btn_device.winfo_rooty() + self.btn_device.winfo_height() + 2
+            menu.tk_popup(rx, ry)
         except Exception:
             pass
 
     def _select_device(self, dev_name: str):
         if self.config.target_device != dev_name:
-            print(f"[APP] Switching target device -> {dev_name.upper()}")
             self.config.target_device = dev_name
+            if dev_name != "desktop":
+                self.inspector_collapsed = False
+                self.config.inspector_collapsed = False
             self.config.save()
-            self._render_gui()
-
-    def _exit_focus(self):
-        self.focus_section = None
-        self.config.focus_section = None
-        self.config.save()
-        self._render_gui()
+            self._sync_hardware_workers()
+            self._layout_shell_columns()
+            self._render_gui(force=True)
 
     def _toggle_creator(self):
         self.creator_mode = not self.creator_mode
         self.config.creator_mode = self.creator_mode
         self.config.save()
-        self._render_gui()
+        self._layout_shell_columns()
+        self._render_gui(force=True)
 
     def _exit_creator(self):
         self.creator_mode = False
         self.config.creator_mode = False
         self.config.save()
-        self._render_gui()
+        self._layout_shell_columns()
+        self._render_gui(force=True)
 
     def _set_creator_aspect(self, aspect: str):
         self.creator_aspect = aspect
         self.config.creator_aspect = aspect
         self.config.save()
-        self._render_gui()
+        self._render_gui(force=True)
 
     def _toggle_autostart(self):
         if WindowsAutostart.MANUAL_LAUNCH_ONLY:
@@ -875,201 +1752,24 @@ class DesktopDashboardApp:
             self.autostart_enabled = new_val
             self.config.start_with_windows = new_val
             self.config.save()
-        self._render_gui()
+        self._render_gui(force=True)
 
     def _on_ditoo_prev(self):
         self.ditoo.prev_asset()
-        self._render_gui()
+        self._render_gui(force=True)
 
     def _on_ditoo_pause(self):
         self.ditoo.toggle_pause()
-        self._render_gui()
+        self._render_gui(force=True)
 
     def _on_ditoo_next(self):
         self.ditoo.next_asset()
-        self._render_gui()
+        self._render_gui(force=True)
 
     def _on_ditoo_rot(self):
         self.config.ditoo_auto_rotation = not self.config.ditoo_auto_rotation
         self.config.save()
-        self._render_gui()
-
-    def _on_mouse_move(self, event):
-        canvas_x = self.canvas.canvasx(event.x)
-        canvas_y = self.canvas.canvasy(event.y)
-        prev_hover = self.hovered_card
-        self.hovered_card = None
-
-        for p_id, (x1, y1, x2, y2) in self.card_bounds.items():
-            if x1 <= canvas_x <= x2 and y1 <= canvas_y <= y2:
-                self.hovered_card = p_id
-                break
-
-        has_hand = (self.hovered_card is not None)
-        if not has_hand:
-            clickable_bounds = [
-                self.focus_btn_bounds,
-                self.stock_mode_bounds,
-                self.ditoo_btn_bounds,
-                self.ditoo_crypto_bounds,
-                self.ditoo_stock_bounds,
-            ]
-            for b_dict in clickable_bounds:
-                for b_name, (bx1, by1, bx2, by2) in b_dict.items():
-                    if bx1 <= canvas_x <= bx2 and by1 <= canvas_y <= by2:
-                        has_hand = True
-                        break
-                if has_hand:
-                    break
-
-        self.canvas.config(cursor="hand2" if has_hand else "")
-
-        if self.hovered_card != prev_hover:
-            self._render_gui()
-
-    def _on_mouse_click(self, event):
-        canvas_x = self.canvas.canvasx(event.x)
-        canvas_y = self.canvas.canvasy(event.y)
-
-        # 1. Stock Mode Toggle Buttons [ MARKET CAP ] [ VOLATILE ]
-        for mode_key, (mx1, my1, mx2, my2) in self.stock_mode_bounds.items():
-            if mx1 <= canvas_x <= mx2 and my1 <= canvas_y <= my2:
-                self.config.stock_mode = mode_key
-                self.config.save()
-                self._render_gui()
-                return
-
-        # 1B. Central MiniToo Device Preview Hero controls
-        for h_key, (hx1, hy1, hx2, hy2) in self.hero_btn_bounds.items():
-            if hx1 <= canvas_x <= hx2 and hy1 <= canvas_y <= hy2:
-                active_pages = self.config.get_active_pages()
-                if h_key == "prev" and active_pages:
-                    cur_p = self.state.minitoo_active_page
-                    idx = active_pages.index(cur_p) if cur_p in active_pages else 0
-                    self.minitoo.push_page(active_pages[(idx - 1) % len(active_pages)])
-                    self._render_gui()
-                    return
-                elif h_key == "next" and active_pages:
-                    cur_p = self.state.minitoo_active_page
-                    idx = active_pages.index(cur_p) if cur_p in active_pages else 0
-                    self.minitoo.push_page(active_pages[(idx + 1) % len(active_pages)])
-                    self._render_gui()
-                    return
-                elif h_key == "autocycle":
-                    self.config.auto_cycle = not self.config.auto_cycle
-                    self.config.save()
-                    self.minitoo.update_config(self.config)
-                    self._render_gui()
-                    return
-                elif h_key == "device_panel":
-                    self._open_device_panel()
-                    return
-
-        # 2. Focus Mode buttons on canvas
-        if "back_all" in self.focus_btn_bounds:
-            bx1, by1, bx2, by2 = self.focus_btn_bounds["back_all"]
-            if bx1 <= canvas_x <= bx2 and by1 <= canvas_y <= by2:
-                self._exit_focus()
-                return
-
-        for sec_id, (fx1, fy1, fx2, fy2) in self.focus_btn_bounds.items():
-            if sec_id != "back_all":
-                if fx1 <= canvas_x <= fx2 and fy1 <= canvas_y <= fy2:
-                    if self.focus_section == sec_id:
-                        self.focus_section = None
-                        self.config.focus_section = None
-                    else:
-                        self.focus_section = sec_id
-                        self.config.focus_section = sec_id
-                    self.config.save()
-                    self._render_gui()
-                    return
-
-        # 2. Ditoo Controls (when in Ditoo mode)
-        if self.config.target_device == "ditoo":
-            for btn_key, (bx1, by1, bx2, by2) in self.ditoo_btn_bounds.items():
-                if bx1 <= canvas_x <= bx2 and by1 <= canvas_y <= by2:
-                    if btn_key == "bright_down":
-                        b = max(10, self.config.ditoo_brightness - 10)
-                        self.ditoo.set_brightness(b)
-                    elif btn_key == "bright_up":
-                        b = min(100, self.config.ditoo_brightness + 10)
-                        self.ditoo.set_brightness(b)
-                    elif btn_key == "crypto_master":
-                        self.config.ditoo_enabled_crypto_page = not self.config.ditoo_enabled_crypto_page
-                        self.config.save()
-                        self.ditoo.update_config(self.config)
-                    elif btn_key == "stock_master":
-                        self.config.ditoo_enabled_stock_page = not self.config.ditoo_enabled_stock_page
-                        self.config.save()
-                        self.ditoo.update_config(self.config)
-                    elif btn_key == "dwell_logo_down":
-                        self.config.ditoo_frame_logo_dwell = max(0.5, round(self.config.ditoo_frame_logo_dwell - 0.5, 1))
-                        self.config.save()
-                    elif btn_key == "dwell_logo_up":
-                        self.config.ditoo_frame_logo_dwell = min(10.0, round(self.config.ditoo_frame_logo_dwell + 0.5, 1))
-                        self.config.save()
-                    elif btn_key == "dwell_price_down":
-                        self.config.ditoo_frame_price_dwell = max(0.5, round(self.config.ditoo_frame_price_dwell - 0.5, 1))
-                        self.config.save()
-                    elif btn_key == "dwell_price_up":
-                        self.config.ditoo_frame_price_dwell = min(10.0, round(self.config.ditoo_frame_price_dwell + 0.5, 1))
-                        self.config.save()
-                    elif btn_key == "dwell_change_down":
-                        self.config.ditoo_frame_change_dwell = max(0.5, round(self.config.ditoo_frame_change_dwell - 0.5, 1))
-                        self.config.save()
-                    elif btn_key == "dwell_change_up":
-                        self.config.ditoo_frame_change_dwell = min(10.0, round(self.config.ditoo_frame_change_dwell + 0.5, 1))
-                        self.config.save()
-                    elif btn_key == "add_stock":
-                        new_sym = simpledialog.askstring("Add Stock Ticker", "Enter US Stock Symbol (e.g. AMZN, COIN, AMD):", parent=self.root)
-                        if new_sym:
-                            s_clean = new_sym.strip().upper()
-                            if s_clean and s_clean not in self.config.ditoo_stock_tickers:
-                                self.config.ditoo_stock_tickers.append(s_clean)
-                                self.config.save()
-                                self.ditoo.update_config(self.config)
-                    self._render_gui()
-                    return
-
-            for c_id, (cx1, cy1, cx2, cy2) in self.ditoo_crypto_bounds.items():
-                if cx1 <= canvas_x <= cx2 and cy1 <= canvas_y <= cy2:
-                    if c_id in self.config.ditoo_enabled_cryptos:
-                        if len(self.config.ditoo_enabled_cryptos) > 1 or self.config.ditoo_stock_tickers:
-                            self.config.ditoo_enabled_cryptos.remove(c_id)
-                    else:
-                        self.config.ditoo_enabled_cryptos.append(c_id)
-                    self.config.save()
-                    self.ditoo.update_config(self.config)
-                    self._render_gui()
-                    return
-
-            for action, (sx1, sy1, sx2, sy2) in self.ditoo_stock_bounds.items():
-                if sx1 <= canvas_x <= sx2 and sy1 <= canvas_y <= sy2:
-                    act_type, idx_str = action.split("_", 1)
-                    idx = int(idx_str)
-                    tickers = self.config.ditoo_stock_tickers
-                    if act_type == "up" and idx > 0:
-                        tickers[idx - 1], tickers[idx] = tickers[idx], tickers[idx - 1]
-                    elif act_type == "down" and idx < len(tickers) - 1:
-                        tickers[idx + 1], tickers[idx] = tickers[idx], tickers[idx + 1]
-                    elif act_type == "del":
-                        if len(tickers) > 1 or self.config.ditoo_enabled_cryptos:
-                            tickers.pop(idx)
-                    self.config.save()
-                    self.ditoo.update_config(self.config)
-                    self._render_gui()
-                    return
-
-        # 3. Card clicked -> route to MiniToo
-        if self.config.target_device == "minitoo":
-            for p_id, (cx1, cy1, cx2, cy2) in self.card_bounds.items():
-                if cx1 <= canvas_x <= cx2 and cy1 <= canvas_y <= cy2:
-                    if self.config.enabled_cards.get(p_id, True):
-                        print(f"[APP] Card clicked: {p_id.upper()} -> Routing to MiniToo")
-                        self.minitoo.push_page(p_id)
-                        self._render_gui()
-                    break
+        self._render_gui(force=True)
 
     def _open_settings(self):
         SettingsDialog(
@@ -1082,7 +1782,6 @@ class DesktopDashboardApp:
 
     def _on_settings_saved(self, new_config: DashboardConfig):
         self.config = new_config
-        self.focus_section = new_config.focus_section
         self.creator_mode = getattr(new_config, "creator_mode", False)
         self.creator_aspect = getattr(new_config, "creator_aspect", "16:9")
         self.autostart_enabled = WindowsAutostart.is_enabled()
@@ -1091,7 +1790,23 @@ class DesktopDashboardApp:
         self.minitoo.update_config(new_config)
         self.ditoo.update_config(new_config)
         self._build_header_widgets()
-        self._render_gui()
+        self._build_sidebar()
+        self._build_inspector()
+        self._layout_shell_columns()
+        self._last_inspector_pages_sig = None
+        self._render_gui(force=True)
+
+    def _sync_hardware_workers(self):
+        for name, worker in (("minitoo", self.minitoo), ("ditoo", self.ditoo)):
+            needed = self.config.ditoo_data_enabled() if name == "ditoo" else self.config.hardware_enabled(name)
+            if needed:
+                worker.start()
+            elif worker._running:
+                worker.stop()
+                if name == "minitoo":
+                    self.state.set_minitoo_status(False, "MINITOO ○ NOT SELECTED", "OFFLINE")
+                else:
+                    self.state.set_ditoo_status(False, "DITOO ○ NOT SELECTED", "OFFLINE")
 
     def _on_close(self):
         if self._closing:
@@ -1112,11 +1827,14 @@ class DesktopDashboardApp:
                     self.config.window_y = wy
             self.config.creator_mode = self.creator_mode
             self.config.creator_aspect = self.creator_aspect
+            self.config.sidebar_collapsed = self.sidebar_collapsed
+            self.config.inspector_collapsed = self.inspector_collapsed
+            self.config.active_nav = self.active_nav
             self.config.save()
         except Exception:
             pass
 
-        if hasattr(self, "_after_id") and self._after_id:
+        if self._after_id:
             try:
                 self.root.after_cancel(self._after_id)
             except Exception:
@@ -1134,1909 +1852,994 @@ class DesktopDashboardApp:
                 pass
         record_event("workers_stopped", workers={
             name: bool(worker._thread and worker._thread.is_alive())
-            for name, worker in (("collectors", self.engine),
-                                 ("minitoo", self.minitoo), ("ditoo", self.ditoo))})
+            for name, worker in (("collectors", self.engine), ("minitoo", self.minitoo), ("ditoo", self.ditoo))
+        })
         self.root.destroy()
         sys.exit(0)
 
-    def _sync_hardware_workers(self):
-        for name, worker in (("minitoo", self.minitoo), ("ditoo", self.ditoo)):
-            needed = self.config.ditoo_data_enabled() if name == "ditoo" else self.config.hardware_enabled(name)
-            if needed:
-                worker.start()
-            elif worker._running:
-                worker.stop()
-                if name == "minitoo":
-                    self.state.set_minitoo_status(False, "MINITOO ○ NOT SELECTED", "OFFLINE")
-                else:
-                    self.state.set_ditoo_status(False, "DITOO ○ NOT SELECTED", "OFFLINE")
+    # ==========================================================================
+    # CANVAS INTERACTION (ZERO-FLICKER TARGETS)
+    # ==========================================================================
+    def _register_click(self, key: str, bounds: Tuple[int, int, int, int], callback: Any):
+        self.click_targets.append((key, bounds, callback))
+
+    def _on_mouse_move(self, event):
+        cx = self.canvas.canvasx(event.x)
+        cy = self.canvas.canvasy(event.y)
+        hit: Optional[str] = None
+        for key, (x1, y1, x2, y2), _cb in self.click_targets:
+            if x1 <= cx <= x2 and y1 <= cy <= y2:
+                hit = key
+                break
+        self.canvas.config(cursor="hand2" if hit else "")
+        if hit != self.hovered_key:
+            self.hovered_key = hit
+            self._render_gui(force=True)
+
+    def _on_mouse_leave(self, _event):
+        if self.hovered_key is not None:
+            self.hovered_key = None
+            self.canvas.config(cursor="")
+            self._render_gui(force=True)
+
+    def _on_mouse_click(self, event):
+        cx = self.canvas.canvasx(event.x)
+        cy = self.canvas.canvasy(event.y)
+        for _key, (x1, y1, x2, y2), cb in self.click_targets:
+            if x1 <= cx <= x2 and y1 <= cy <= y2:
+                cb()
+                return
 
     # ==========================================================================
-    # RENDERING METHODS
+    # MAIN RENDER LOOP (DIRTY-CHECKED FOR ZERO FLICKER)
     # ==========================================================================
-    def _render_gui(self):
-        if self._closing or not self.canvas.winfo_exists():
-            return
-        self._sync_hardware_workers()
-        cur_w = self.canvas.winfo_width()
-        min_w = ui_scale.min_window_w
-        if cur_w < min_w:
-            cur_w = self.root.winfo_width()
-        if cur_w < min_w:
-            cur_w = min_w
-
-        self._update_header_widgets()
-
-        self.canvas.delete("all")
-        self.card_bounds.clear()
-        self.focus_btn_bounds.clear()
-        self.hero_btn_bounds.clear()
-        self.stock_mode_bounds.clear()
-        self.ditoo_btn_bounds.clear()
-        self.ditoo_crypto_bounds.clear()
-        self.ditoo_stock_bounds.clear()
-
-        # Handle Creator Capture Mode
-        if self.creator_mode:
-            curr_y = self._draw_creator_view(ui_scale.s(12), cur_w)
-            max_scroll_y = max(ui_scale.default_window_h, curr_y + ui_scale.s(30))
-            self.canvas.configure(scrollregion=(0, 0, cur_w, max_scroll_y))
-            self._schedule_next_refresh()
-            return
-
-        # Main Content View based on Selected Device
-        curr_y = ui_scale.s(12)
-        target = getattr(self.config, "target_device", "minitoo").lower()
-
-        if target == "ditoo":
-            curr_y = self._draw_ditoo_panel(curr_y, cur_w)
-        elif target == "preview":
-            curr_y = self._draw_dual_preview_panel(curr_y, cur_w)
-        else:
-            curr_y = self._draw_minitoo_sections(curr_y, cur_w)
-
-        # Scaled Footer Bar
-        self._draw_footer(curr_y, cur_w)
-
-        # Update scrollregion
-        max_scroll_y = max(ui_scale.default_window_h, curr_y + ui_scale.footer_height + ui_scale.s(15))
-        self.canvas.configure(scrollregion=(0, 0, cur_w, max_scroll_y))
-        self._schedule_next_refresh()
-
     def _schedule_next_refresh(self):
-        if hasattr(self, "_after_id") and self._after_id:
+        if self._after_id:
             try:
                 self.root.after_cancel(self._after_id)
             except Exception:
                 pass
-        self._after_id = self.root.after(350, self._render_gui)
-
-    def _draw_creator_view(self, curr_y: int, cur_w: int) -> int:
-        preset = self.config.active_preset
-        is_vertical = (self.creator_aspect == "9:16")
-
-        if is_vertical:
-            # 9:16 Vertical Capture layout (Shorts / Reels)
-            # Center a clean column of fixed readable width
-            col_w = min(ui_scale.s(500), cur_w - 2 * ui_scale.grid_margin)
-            cx1 = max(ui_scale.grid_margin, (cur_w - col_w) // 2)
-            cx2 = cx1 + col_w
-
-            if preset == PRESET_CRYPTO or preset == PRESET_ALL:
-                coins = ["btc", "eth", "sol", "doge", "pepe"]
-                card_h = ui_scale.s(140)
-                for coin in coins:
-                    self.card_bounds[coin] = (cx1, curr_y, cx2, curr_y + card_h)
-                    page_data = self.state.get_page(coin)
-                    is_active = (coin == self.state.minitoo_active_page)
-                    is_hover = (coin == self.hovered_card)
-                    self._draw_crypto_asset_card(page_data, cx1, curr_y, cx2, curr_y + card_h, True)
-                    curr_y += card_h + ui_scale.gap
-                return curr_y
-
-            elif preset == PRESET_AI:
-                ai_cards = ["codex", "gemini", "claude", "ai_activity"]
-                card_h = ui_scale.s(160)
-                for c_id in ai_cards:
-                    self.card_bounds[c_id] = (cx1, curr_y, cx2, curr_y + card_h)
-                    page_data = self.state.get_page(c_id)
-                    if c_id == "ai_activity":
-                        self._draw_activity_card(page_data, cx1, curr_y, cx2, curr_y + card_h, True)
-                    else:
-                        self._draw_ai_quota_card(page_data, cx1, curr_y, cx2, curr_y + card_h, True)
-                    curr_y += card_h + ui_scale.gap
-                return curr_y
-
-            elif preset == PRESET_STOCKS:
-                page_data = self.state.get_page("stocks_market_cap")
-                quotes = page_data.stocks_data if page_data else []
-
-                card_h = ui_scale.s(145)
-                for q in quotes[:5]:
-                    c_key = f"stock_{q.symbol}"
-                    self.card_bounds[c_key] = (cx1, curr_y, cx2, curr_y + card_h)
-                    self._draw_stock_card(q, cx1, curr_y, cx2, curr_y + card_h, False, False, True, "market_cap")
-                    curr_y += card_h + ui_scale.gap
-                return curr_y
-
-            elif preset == PRESET_SIGNALS:
-                page_data = self.state.get_page("signals")
-                signals = page_data.signals_data if page_data else []
-
-                card_h = ui_scale.s(185)
-                for sig in signals[:3]:
-                    c_key = f"signal_{sig.event_id}"
-                    self.card_bounds[c_key] = (cx1, curr_y, cx2, curr_y + card_h)
-                    self._draw_signal_card(sig, cx1, curr_y, cx2, curr_y + card_h, False)
-                    curr_y += card_h + ui_scale.gap
-                return curr_y
-
-            elif preset == PRESET_SYSTEM:
-                sys_cards = ["local_pc", "dgx_spark", "services"]
-                card_h = ui_scale.s(150)
-                for c_id in sys_cards:
-                    self.card_bounds[c_id] = (cx1, curr_y, cx2, curr_y + card_h)
-                    page_data = self.state.get_page(c_id)
-                    if c_id == "local_pc":
-                        self._draw_local_pc_card(page_data, cx1, curr_y, cx2, curr_y + card_h, True)
-                    elif c_id == "dgx_spark":
-                        self._draw_dgx_card(page_data, cx1, curr_y, cx2, curr_y + card_h, True)
-                    elif c_id == "services":
-                        self._draw_services_card(page_data, cx1, curr_y, cx2, curr_y + card_h, True)
-                    curr_y += card_h + ui_scale.gap
-                return curr_y
-
-        # 16:9 Widescreen clean composition
-        return self._draw_minitoo_sections(curr_y, cur_w)
-
-    # --------------------------------------------------------------------------
-    # MINITOO RESPONSIVE GRID & SECTIONS (Milestone 14 Reflow Math)
-    # --------------------------------------------------------------------------
-    def _draw_minitoo_sections(self, curr_y: int, cur_w: int) -> int:
-        if self.focus_section:
-            sec_id = self.focus_section
-            sec_title = SECTION_TITLES.get(sec_id, sec_id.upper())
-            sec_color = SECTION_COLORS.get(sec_id, C_ACTIVE_CYAN)
-
-            # Focus Mode Header Banner
-            b_x1 = ui_scale.grid_margin
-            b_y1 = curr_y
-            b_x2 = cur_w - ui_scale.grid_margin
-            b_h = ui_scale.s(44)
-            b_y2 = b_y1 + b_h
-
-            self.canvas.create_rectangle(b_x1, b_y1, b_x2, b_y2, fill="#0E1624", outline=C_ACTIVE_CYAN, width=1)
-
-            # Prominent Back / All Sections Button
-            back_x1 = b_x1 + ui_scale.s(6)
-            back_y1 = b_y1 + ui_scale.s(6)
-            back_x2 = back_x1 + ui_scale.s(140)
-            back_y2 = b_y2 - ui_scale.s(6)
-            self.canvas.create_rectangle(back_x1, back_y1, back_x2, back_y2, fill="#15263B", outline=C_ACTIVE_CYAN, width=1)
-            self.canvas.create_text(
-                (back_x1 + back_x2) // 2,
-                (back_y1 + back_y2) // 2,
-                text="◀ BACK TO ALL (Esc)",
-                font=ui_scale.f_btn,
-                fill=C_ACTIVE_CYAN,
-                anchor="center",
-            )
-            self.focus_btn_bounds["back_all"] = (back_x1, back_y1, back_x2, back_y2)
-
-            self.canvas.create_text(
-                back_x2 + ui_scale.s(16),
-                (b_y1 + b_y2) // 2,
-                text=f"FOCUS PRESENTATION MODE: {sec_title}",
-                font=ui_scale.f_section_title,
-                fill=sec_color,
-                anchor="w",
-            )
-            self.canvas.create_text(
-                b_x2 - ui_scale.s(14),
-                (b_y1 + b_y2) // 2,
-                text="FULL COMMAND CENTER VIEW · 1080p/1440p",
-                font=ui_scale.f_meta,
-                fill=C_TEXT_DIM,
-                anchor="e",
-            )
-            curr_y = b_y2 + ui_scale.gap + ui_scale.s(4)
-
-            if sec_id == SECTION_CRYPTO:
-                return self._draw_focus_crypto(curr_y, cur_w)
-            elif sec_id == SECTION_AI_USAGE:
-                return self._draw_focus_ai(curr_y, cur_w)
-            elif sec_id == SECTION_STOCKS:
-                return self._draw_focus_stocks(curr_y, cur_w)
-            elif sec_id == SECTION_SYSTEM:
-                return self._draw_focus_system(curr_y, cur_w)
-            elif sec_id == SECTION_SIGNALS:
-                return self._draw_focus_signals(curr_y, cur_w)
-
-        # Standard Multi-Section View with Responsive Card Reflow
-        margin = ui_scale.grid_margin
-        gap = ui_scale.gap
-        avail_w = cur_w - 2 * margin
-
-        # Central Physical Device Preview Hero (anchors MiniToo experience)
-        if getattr(self.config, "target_device", "minitoo").lower() in ("minitoo", "auto", "dual"):
-            curr_y = self._draw_minitoo_device_hero(curr_y, cur_w)
-
-        for sec_id in self.config.sections_order:
-            if not self.config.enabled_sections.get(sec_id, True):
-                continue
-
-            sec_title = SECTION_TITLES.get(sec_id, sec_id.upper())
-            sec_color = SECTION_COLORS.get(sec_id, C_TEXT_MUTED)
-
-            # Special layout for stocks: rich 10-card market cap / volatility grid
-            if sec_id == SECTION_STOCKS:
-                curr_y = self._draw_stocks_section(curr_y, cur_w)
-                continue
-
-            # Special layout for signals: Polymarket prediction market & headlines
-            if sec_id == SECTION_SIGNALS:
-                curr_y = self._draw_signals_section(curr_y, cur_w)
-                continue
-
-            # Generous Breathing Room above Section Header
-            curr_y += ui_scale.s(14)
-
-            # Section Header Text
-            title_item = self.canvas.create_text(
-                margin,
-                curr_y + ui_scale.s(10),
-                text=f"─── [ {sec_title} ]",
-                font=ui_scale.f_section_title,
-                fill=sec_color,
-                anchor="w",
-            )
-            tb = self.canvas.bbox(title_item)
-            title_end_x = (tb[2] + ui_scale.s(12)) if tb else (margin + ui_scale.s(220))
-
-            # Right-aligned Focus button (never overlaps section title at any DPI)
-            fx2 = cur_w - margin
-            fx1 = fx2 - ui_scale.s(76)
-            fy1 = curr_y
-            fy2 = curr_y + ui_scale.s(22)
-            self.canvas.create_rectangle(fx1, fy1, fx2, fy2, fill="#131B2A", outline="#25354F", width=1)
-            self.canvas.create_text(
-                (fx1 + fx2) // 2,
-                curr_y + ui_scale.s(11),
-                text="FOCUS",
-                font=ui_scale.f_btn,
-                fill=C_ACTIVE_CYAN,
-                anchor="center",
-            )
-            self.focus_btn_bounds[sec_id] = (fx1, fy1, fx2, fy2)
-
-            # Subtle divider line between title and Focus button
-            if fx1 - ui_scale.s(10) > title_end_x:
-                self.canvas.create_line(
-                    title_end_x,
-                    curr_y + ui_scale.s(11),
-                    fx1 - ui_scale.s(10),
-                    curr_y + ui_scale.s(11),
-                    fill="#161F2E",
-                    width=1,
-                )
-            curr_y += ui_scale.s(28)
-
-            # Cards in this section
-            cards = [c for c in self.config.section_cards.get(sec_id, []) if self.config.enabled_cards.get(c, True)]
-            if not cards:
-                self.canvas.create_text(
-                    margin + ui_scale.s(12),
-                    curr_y + ui_scale.s(12),
-                    text="All cards in this section are currently disabled in Settings.",
-                    font=ui_scale.f_meta,
-                    fill=C_TEXT_DIM,
-                    anchor="w",
-                )
-                curr_y += ui_scale.s(32)
-                continue
-
-            # Dynamic responsive grid calculation:
-            # - Maintain readable card width (card_min_w)
-            # - Limit maximum card width (card_max_w) so cards never stretch into ultra-wide rectangles
-            # - Center the grid when capped at card_max_w
-            num_cols = max(1, min(len(cards), (avail_w + gap) // (ui_scale.card_min_w + gap)))
-            card_w = (avail_w - (num_cols - 1) * gap) // num_cols
-            if card_w > ui_scale.card_max_w:
-                card_w = ui_scale.card_max_w
-
-            grid_total_w = num_cols * card_w + (num_cols - 1) * gap
-            grid_start_x = margin + max(0, (avail_w - grid_total_w) // 2)
-            card_h = ui_scale.card_h
-
-            for idx, p_id in enumerate(cards):
-                col = idx % num_cols
-                row = idx // num_cols
-                cx1 = grid_start_x + col * (card_w + gap)
-                cy1 = curr_y + row * (card_h + gap)
-                cx2 = cx1 + card_w
-                cy2 = cy1 + card_h
-
-                self.card_bounds[p_id] = (cx1, cy1, cx2, cy2)
-                page_data = self.state.get_page(p_id)
-                is_active = (p_id == self.state.minitoo_active_page)
-                is_hover = (p_id == self.hovered_card)
-                is_enabled = self.config.enabled_cards.get(p_id, True)
-
-                self._draw_card(p_id, page_data, cx1, cy1, cx2, cy2, is_active, is_hover, is_enabled)
-
-            total_rows = (len(cards) + num_cols - 1) // num_cols
-            curr_y += total_rows * (card_h + gap) + ui_scale.s(6)
-
-        return curr_y
-
-    # --------------------------------------------------------------------------
-    # FOCUS MODE RENDERERS (Aggressive Window Utilization & Large Sparklines)
-    # --------------------------------------------------------------------------
-    def _draw_focus_crypto(self, curr_y: int, cur_w: int) -> int:
-        crypto_cards = ["btc", "eth", "sol", "doge", "pepe"]
-        cards = [c for c in self.config.section_cards.get(SECTION_CRYPTO, crypto_cards) if self.config.enabled_cards.get(c, True) and c != "crypto"]
-        if not cards:
-            cards = crypto_cards
-
-        margin = ui_scale.grid_margin
-        gap = ui_scale.gap
-        avail_w = cur_w - 2 * margin
-
-        # In Focus Mode on wide monitors, place 3 or 4 large asset cards per row
-        num_cols = max(1, min(len(cards), (avail_w + gap) // (ui_scale.s(320) + gap)))
-        card_w = (avail_w - (num_cols - 1) * gap) // num_cols
-        card_h = ui_scale.focus_card_h
-
-        asset_titles = {
-            "btc": "BTC · BITCOIN",
-            "eth": "ETH · ETHEREUM",
-            "sol": "SOL · SOLANA",
-            "doge": "DOGE · DOGECOIN",
-            "pepe": "PEPE · PEPE",
-        }
-
-        for idx, p_id in enumerate(cards):
-            col = idx % num_cols
-            row = idx // num_cols
-            cx1 = margin + col * (card_w + gap)
-            cy1 = curr_y + row * (card_h + gap)
-            cx2 = cx1 + card_w
-            cy2 = cy1 + card_h
-
-            self.card_bounds[p_id] = (cx1, cy1, cx2, cy2)
-            page_data = self.state.get_page(p_id)
-            is_active = (p_id == self.state.minitoo_active_page)
-            is_hover = (p_id == self.hovered_card)
-
-            border_c = C_ACTIVE_CYAN if is_active else (C_CARD_HOVER if is_hover else C_CARD_BORDER)
-            bg_c = "#121A2B" if is_active else ("#141A28" if is_hover else C_CARD_BG)
-            self.canvas.create_rectangle(cx1, cy1, cx2, cy2, fill=bg_c, outline=border_c, width=2 if is_active else 1)
-
-            t_color = CARD_COLORS.get(p_id, C_GOLD)
-            t_text = asset_titles.get(p_id, p_id.upper())
-            self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(18), text=t_text, font=ui_scale.f_card_title, fill=t_color, anchor="w")
-
-            if is_active:
-                tag_w = ui_scale.s(82)
-                self.canvas.create_rectangle(cx2 - tag_w - ui_scale.s(10), cy1 + ui_scale.s(10), cx2 - ui_scale.s(10), cy1 + ui_scale.s(26), fill=C_ACTIVE_TAG_BG, outline=C_ACTIVE_CYAN)
-                self.canvas.create_text(cx2 - tag_w // 2 - ui_scale.s(10), cy1 + ui_scale.s(18), text="ON MINITOO", font=ui_scale.f_badge, fill=C_ACTIVE_CYAN, anchor="center")
-            else:
-                tag_w = ui_scale.s(68)
-                self.canvas.create_rectangle(cx2 - tag_w - ui_scale.s(10), cy1 + ui_scale.s(10), cx2 - ui_scale.s(10), cy1 + ui_scale.s(26), fill="#131926", outline="#202A3C")
-                self.canvas.create_text(cx2 - tag_w // 2 - ui_scale.s(10), cy1 + ui_scale.s(18), text="SPOT 24H", font=ui_scale.f_badge, fill=C_TEXT_MUTED, anchor="center")
-
-            # Primary Metric (Large 24pt bold in Focus Mode)
-            price_str = page_data.primary_metric.value if (page_data and page_data.primary_metric) else "N/A"
-            change_str = page_data.sparkline_change if page_data else ""
-            self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(48), text=price_str, font=ui_scale.f_primary_metric_focus, fill=t_color, anchor="w")
-
-            chg_c = C_GREEN if not change_str.startswith("-") else C_RED
-            self.canvas.create_text(cx2 - ui_scale.s(14), cy1 + ui_scale.s(48), text=change_str, font=ui_scale.f_secondary_metric, fill=chg_c, anchor="e")
-
-            # High-res Sparkline (80px height in Focus Mode)
-            spark_data = page_data.sparkline_data if page_data else []
-            if spark_data and len(spark_data) >= 2:
-                sp_x1 = cx1 + ui_scale.s(14)
-                sp_y1 = cy1 + ui_scale.s(72)
-                sp_x2 = cx2 - ui_scale.s(14)
-                sp_y2 = cy2 - ui_scale.s(32)
-
-                mn = min(spark_data)
-                mx = max(spark_data)
-                span = (mx - mn) if mx != mn else 1.0
-
-                pts = []
-                for i, val in enumerate(spark_data):
-                    px = sp_x1 + i * ((sp_x2 - sp_x1) / (len(spark_data) - 1))
-                    py = sp_y2 - ((val - mn) / span) * (sp_y2 - sp_y1)
-                    pts.append((px, py))
-
-                for i in range(len(pts) - 1):
-                    self.canvas.create_line(pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1], fill=t_color, width=2)
-                self.canvas.create_oval(pts[-1][0] - 3, pts[-1][1] - 3, pts[-1][0] + 3, pts[-1][1] + 3, fill=t_color, outline="")
-
-            hi = page_data.sparkline_high if page_data else ""
-            lo = page_data.sparkline_low if page_data else ""
-            self.canvas.create_text(cx1 + ui_scale.s(14), cy2 - ui_scale.s(14), text=f"24H HIGH: {hi}   LOW: {lo}", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-            self.canvas.create_text(cx2 - ui_scale.s(14), cy2 - ui_scale.s(14), text="COINGECKO SPOT CACHE", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="e")
-
-        total_rows = (len(cards) + num_cols - 1) // num_cols
-        return curr_y + total_rows * (card_h + gap) + ui_scale.s(6)
-
-    def _draw_focus_ai(self, curr_y: int, cur_w: int) -> int:
-        cards = [c for c in ["codex", "gemini", "claude", "ai_activity"] if self.config.enabled_cards.get(c, True)]
-        if not cards:
-            cards = ["codex", "gemini", "claude"]
-
-        margin = ui_scale.grid_margin
-        gap = ui_scale.gap
-        avail_w = cur_w - 2 * margin
-
-        num_cols = max(1, min(len(cards), (avail_w + gap) // (ui_scale.s(380) + gap)))
-        card_w = (avail_w - (num_cols - 1) * gap) // num_cols
-        card_h = ui_scale.focus_card_h
-
-        for idx, p_id in enumerate(cards):
-            col = idx % num_cols
-            row = idx // num_cols
-            cx1 = margin + col * (card_w + gap)
-            cy1 = curr_y + row * (card_h + gap)
-            cx2 = cx1 + card_w
-            cy2 = cy1 + card_h
-
-            self.card_bounds[p_id] = (cx1, cy1, cx2, cy2)
-            page_data = self.state.get_page(p_id)
-            is_active = (p_id == self.state.minitoo_active_page)
-            is_hover = (p_id == self.hovered_card)
-
-            border_c = C_ACTIVE_CYAN if is_active else (C_CARD_HOVER if is_hover else C_CARD_BORDER)
-            bg_c = "#121A2B" if is_active else ("#141A28" if is_hover else C_CARD_BG)
-            self.canvas.create_rectangle(cx1, cy1, cx2, cy2, fill=bg_c, outline=border_c, width=2 if is_active else 1)
-
-            t_color = CARD_COLORS.get(p_id, C_TEXT_WHITE)
-            title_str = page_data.title if page_data else p_id.upper()
-            self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(18), text=title_str, font=ui_scale.f_card_title, fill=t_color, anchor="w")
-
-            if is_active:
-                tag_w = ui_scale.s(82)
-                self.canvas.create_rectangle(cx2 - tag_w - ui_scale.s(10), cy1 + ui_scale.s(10), cx2 - ui_scale.s(10), cy1 + ui_scale.s(26), fill=C_ACTIVE_TAG_BG, outline=C_ACTIVE_CYAN)
-                self.canvas.create_text(cx2 - tag_w // 2 - ui_scale.s(10), cy1 + ui_scale.s(18), text="ON MINITOO", font=ui_scale.f_badge, fill=C_ACTIVE_CYAN, anchor="center")
-            elif page_data:
-                b_color = C_GREEN if page_data.badge_color == "green" else (C_AMBER if page_data.badge_color == "amber" else C_TEXT_MUTED)
-                tag_w = ui_scale.s(72)
-                self.canvas.create_rectangle(cx2 - tag_w - ui_scale.s(10), cy1 + ui_scale.s(10), cx2 - ui_scale.s(10), cy1 + ui_scale.s(26), fill="#131926", outline="#202A3C")
-                self.canvas.create_text(cx2 - tag_w // 2 - ui_scale.s(10), cy1 + ui_scale.s(18), text=page_data.badge[:12], font=ui_scale.f_badge, fill=b_color, anchor="center")
-
-            if p_id in ("codex", "gemini", "claude"):
-                pm = page_data.primary_metric if page_data else None
-                sm = page_data.secondary_metric if page_data else None
-
-                p_pct = pm.remaining_pct if (pm and pm.remaining_pct is not None) else (pm.pct if pm else None)
-                if p_pct is not None:
-                    p_text = f"{int(p_pct)}% LEFT"
-                    p_col = C_GREEN if p_pct >= 30 else (C_AMBER if p_pct >= 15 else C_RED)
-                elif pm and pm.value and pm.value != "N/A":
-                    p_text = pm.value
-                    p_col = C_GREEN
-                else:
-                    p_text = "N/A"
-                    p_col = C_TEXT_DIM
-
-                p_label = pm.label if pm else "PRIMARY LIMIT"
-                self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(46), text=p_label, font=ui_scale.f_secondary_metric, fill=C_TEXT_MUTED, anchor="w")
-                self.canvas.create_text(cx2 - ui_scale.s(14), cy1 + ui_scale.s(46), text=p_text, font=ui_scale.f_primary_metric_focus, fill=p_col, anchor="e")
-                self._draw_segmented_bar(cx1 + ui_scale.s(14), cy1 + ui_scale.s(60), card_w - ui_scale.s(28), ui_scale.s(10), p_pct, p_col, num_blocks=16)
-                p_reset = pm.reset if (pm and pm.reset) else "RESET N/A"
-                self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(78), text=p_reset, font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-
-                s_pct = sm.remaining_pct if (sm and sm.remaining_pct is not None) else (sm.pct if sm else None)
-                if s_pct is not None:
-                    s_text = f"{int(s_pct)}% LEFT"
-                    s_col = C_GREEN if s_pct >= 30 else (C_AMBER if s_pct >= 15 else C_RED)
-                elif sm and sm.value and sm.value != "N/A":
-                    s_text = sm.value
-                    s_col = C_GREEN
-                else:
-                    s_text = "N/A"
-                    s_col = C_TEXT_DIM
-
-                s_label = sm.label if sm else "WEEKLY LIMIT"
-                self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(104), text=s_label, font=ui_scale.f_secondary_metric, fill=C_TEXT_MUTED, anchor="w")
-                self.canvas.create_text(cx2 - ui_scale.s(14), cy1 + ui_scale.s(104), text=s_text, font=ui_scale.f_primary_metric, fill=s_col, anchor="e")
-                self._draw_segmented_bar(cx1 + ui_scale.s(14), cy1 + ui_scale.s(118), card_w - ui_scale.s(28), ui_scale.s(8), s_pct, s_col, num_blocks=16)
-                s_reset = sm.reset if (sm and sm.reset) else "RESET N/A"
-                self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(136), text=s_reset, font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-
-                if p_id == "claude" and page_data and page_data.extra_metrics:
-                    acc_info = page_data.extra_metrics[0].value if page_data.extra_metrics else ""
-                    self.canvas.create_text(cx1 + ui_scale.s(14), cy2 - ui_scale.s(14), text=f"{acc_info} · {page_data.footer_right}", font=ui_scale.f_meta, fill=C_TEXT_MUTED, anchor="w")
-                elif page_data:
-                    self.canvas.create_text(cx1 + ui_scale.s(14), cy2 - ui_scale.s(14), text=page_data.footer_right or "AI TELEMETRY", font=ui_scale.f_meta, fill=C_TEXT_MUTED, anchor="w")
-
-            elif p_id == "ai_activity":
-                items = page_data.items_list if page_data else []
-                for i_idx, it in enumerate(items[:4]):
-                    iy = cy1 + ui_scale.s(44) + i_idx * ui_scale.s(32)
-                    name = it.get("name", "AGENT")
-                    working = it.get("working", False)
-                    elapsed = it.get("elapsed", "")
-
-                    dot_c = C_GREEN if working else C_TEXT_DIM
-                    stat_t = "WORKING" if working else "IDLE"
-
-                    self.canvas.create_oval(cx1 + ui_scale.s(14), iy + ui_scale.s(4), cx1 + ui_scale.s(22), iy + ui_scale.s(12), fill=dot_c, outline="")
-                    self.canvas.create_text(cx1 + ui_scale.s(28), iy + ui_scale.s(8), text=name[:18], font=ui_scale.f_secondary_metric, fill=C_TEXT_WHITE, anchor="w")
-                    self.canvas.create_text(cx2 - ui_scale.s(14), iy + ui_scale.s(8), text=stat_t, font=ui_scale.f_secondary_metric, fill=dot_c, anchor="e")
-                    if working and elapsed:
-                        self.canvas.create_text(cx1 + ui_scale.s(28), iy + ui_scale.s(22), text=f"active {elapsed.lower()}", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-
-                self.canvas.create_text(cx1 + ui_scale.s(14), cy2 - ui_scale.s(14), text="AGENT POOL / LOCAL DAEMONS", font=ui_scale.f_meta, fill=C_TEXT_MUTED, anchor="w")
-
-        total_rows = (len(cards) + num_cols - 1) // num_cols
-        return curr_y + total_rows * (card_h + gap) + ui_scale.s(6)
-
-    def _draw_focus_stocks(self, curr_y: int, cur_w: int) -> int:
-        margin = ui_scale.grid_margin
-        gap = ui_scale.gap
-        avail_w = cur_w - 2 * margin
-        mode = getattr(self.config, "stock_mode", "market_cap")
-
-        page_id = "stocks_volatile" if mode == "volatile" else "stocks_market_cap"
-        page_data = self.state.get_page(page_id)
-        quotes = page_data.stocks_data if page_data else []
-
-
-        if avail_w >= 1350:
-            num_cols = 5
-        elif avail_w >= 1050:
-            num_cols = 4
-        elif avail_w >= 750:
-            num_cols = 3
-        elif avail_w >= 500:
-            num_cols = 2
+        self._after_id = self.root.after(1000, self._render_gui)
+
+    def _render_gui(self, force: bool = False):
+        if self._closing or not self.root.winfo_exists():
+            return
+
+        if self.config.first_run_completed:
+            self._sync_hardware_workers()
+
+        self._update_header_widgets()
+        self._update_inspector_widgets()
+
+        if not self.creator_mode and self.active_nav == "settings":
+            self._schedule_next_refresh()
+            return
+
+        if not self.canvas.winfo_exists():
+            return
+
+        cur_w = self.canvas.winfo_width()
+        if cur_w < ui_scale.s(360):
+            total_w = max(ui_scale.min_window_w, self.root.winfo_width())
+            side_w = 0 if self.creator_mode else (ui_scale.sidebar_collapsed_w if self.sidebar_collapsed else ui_scale.sidebar_w)
+            insp_w = ui_scale.inspector_w if self._should_show_inspector() else 0
+            cur_w = max(ui_scale.s(420), total_w - side_w - insp_w - ui_scale.s(14))
+
+        sig = (
+            self.active_nav,
+            self.watch_tab,
+            cur_w,
+            self.hovered_key,
+            self.state.minitoo_active_page,
+            self._data_version,
+            self.config.stock_mode,
+            self.creator_mode,
+            self.creator_aspect,
+            self.config.active_preset,
+            self.config.target_device,
+            self.config.dgx_host,
+        )
+
+        if not force and sig == self._last_canvas_sig:
+            self._schedule_next_refresh()
+            return
+        self._last_canvas_sig = sig
+
+        self.canvas.delete("all")
+        self.click_targets.clear()
+        self.card_bounds.clear()
+        self.stock_mode_bounds.clear()
+
+        if self.creator_mode:
+            end_y = self._draw_creator_capture_canvas(cur_w)
+        elif self.active_nav == "overview":
+            end_y = self._draw_overview_canvas(cur_w)
+        elif self.active_nav == "ai":
+            end_y = self._draw_ai_page_canvas(cur_w)
+        elif self.active_nav == "markets":
+            end_y = self._draw_markets_page_canvas(cur_w)
+        elif self.active_nav == "system":
+            end_y = self._draw_system_page_canvas(cur_w)
+        elif self.active_nav == "creator":
+            end_y = self._draw_creator_studio_canvas(cur_w)
         else:
-            num_cols = 1
-
-        card_w = (avail_w - (num_cols - 1) * gap) // num_cols
-        card_h = ui_scale.s(165)
-
-        for idx, q in enumerate(quotes[:10]):
-            col = idx % num_cols
-            row = idx // num_cols
-            cx1 = margin + col * (card_w + gap)
-            cy1 = curr_y + row * (card_h + gap)
-            cx2 = cx1 + card_w
-            cy2 = cy1 + card_h
-
-            c_key = f"stock_{q.symbol}"
-            self.card_bounds[c_key] = (cx1, cy1, cx2, cy2)
-            is_hover = (c_key == self.hovered_card)
-            self._draw_stock_card(q, cx1, cy1, cx2, cy2, is_hover=is_hover, is_active=False, is_enabled=True, mode=mode)
-
-        total_rows = (min(len(quotes), 10) + num_cols - 1) // num_cols
-        return curr_y + total_rows * (card_h + gap) + ui_scale.s(10)
-
-    def _draw_focus_signals(self, curr_y: int, cur_w: int) -> int:
-        margin = ui_scale.grid_margin
-        gap = ui_scale.gap
-        avail_w = cur_w - 2 * margin
-
-        page_data = self.state.get_page("signals")
-        signals = page_data.signals_data if page_data else []
-
-
-        num_cols = 2 if avail_w >= 900 else 1
-        card_w = (avail_w - (num_cols - 1) * gap) // num_cols
-        card_h = ui_scale.s(215)
-
-        for idx, sig in enumerate(signals[:6]):
-            col = idx % num_cols
-            row = idx // num_cols
-            cx1 = margin + col * (card_w + gap)
-            cy1 = curr_y + row * (card_h + gap)
-            cx2 = cx1 + card_w
-            cy2 = cy1 + card_h
-
-            c_key = f"signal_{sig.event_id}"
-            self.card_bounds[c_key] = (cx1, cy1, cx2, cy2)
-            is_hover = (c_key == self.hovered_card)
-            self._draw_signal_card(sig, cx1, cy1, cx2, cy2, is_hover=is_hover)
-
-        total_rows = (min(len(signals), 6) + num_cols - 1) // num_cols
-        return curr_y + total_rows * (card_h + gap) + ui_scale.s(10)
-
-    def _draw_focus_system(self, curr_y: int, cur_w: int) -> int:
-        cards = [c for c in ["local_pc", "dgx_spark", "services", "coding"] if self.config.enabled_cards.get(c, True)]
-        if not cards:
-            cards = ["local_pc", "dgx_spark", "services", "coding"]
-
-        margin = ui_scale.grid_margin
-        gap = ui_scale.gap
-        avail_w = cur_w - 2 * margin
-
-        num_cols = max(1, min(len(cards), (avail_w + gap) // (ui_scale.s(380) + gap)))
-        card_w = (avail_w - (num_cols - 1) * gap) // num_cols
-        card_h = ui_scale.focus_card_h
-
-        for idx, p_id in enumerate(cards):
-            col = idx % num_cols
-            row = idx // num_cols
-            cx1 = margin + col * (card_w + gap)
-            cy1 = curr_y + row * (card_h + gap)
-            cx2 = cx1 + card_w
-            cy2 = cy1 + card_h
-
-            self.card_bounds[p_id] = (cx1, cy1, cx2, cy2)
-            page_data = self.state.get_page(p_id)
-            is_active = (p_id == self.state.minitoo_active_page)
-            is_hover = (p_id == self.hovered_card)
-
-            border_c = C_ACTIVE_CYAN if is_active else (C_CARD_HOVER if is_hover else C_CARD_BORDER)
-            bg_c = "#121A2B" if is_active else ("#141A28" if is_hover else C_CARD_BG)
-            self.canvas.create_rectangle(cx1, cy1, cx2, cy2, fill=bg_c, outline=border_c, width=2 if is_active else 1)
-
-            t_color = CARD_COLORS.get(p_id, C_TEXT_WHITE)
-            title_str = page_data.title if page_data else p_id.upper()
-            self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(18), text=title_str, font=ui_scale.f_card_title, fill=t_color, anchor="w")
-
-            if is_active:
-                tag_w = ui_scale.s(82)
-                self.canvas.create_rectangle(cx2 - tag_w - ui_scale.s(10), cy1 + ui_scale.s(10), cx2 - ui_scale.s(10), cy1 + ui_scale.s(26), fill=C_ACTIVE_TAG_BG, outline=C_ACTIVE_CYAN)
-                self.canvas.create_text(cx2 - tag_w // 2 - ui_scale.s(10), cy1 + ui_scale.s(18), text="ON MINITOO", font=ui_scale.f_badge, fill=C_ACTIVE_CYAN, anchor="center")
-            elif page_data:
-                b_color = C_GREEN if page_data.badge_color == "green" else (C_AMBER if page_data.badge_color == "amber" else C_TEXT_MUTED)
-                tag_w = ui_scale.s(72)
-                self.canvas.create_rectangle(cx2 - tag_w - ui_scale.s(10), cy1 + ui_scale.s(10), cx2 - ui_scale.s(10), cy1 + ui_scale.s(26), fill="#131926", outline="#202A3C")
-                self.canvas.create_text(cx2 - tag_w // 2 - ui_scale.s(10), cy1 + ui_scale.s(18), text=page_data.badge[:12], font=ui_scale.f_badge, fill=b_color, anchor="center")
-
-            if p_id == "local_pc" and page_data:
-                pm = page_data.primary_metric
-                sm = page_data.secondary_metric
-                em = page_data.extra_metrics[0] if page_data.extra_metrics else None
-
-                gpu_val = pm.value if pm else "N/A"
-                gpu_pct = pm.pct if pm else None
-                gpu_c = C_RED if (gpu_pct and gpu_pct >= 90) else (C_AMBER if (gpu_pct and gpu_pct >= 75) else C_GREEN)
-                self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(46), text="GPU LOAD", font=ui_scale.f_secondary_metric, fill=C_TEXT_MUTED, anchor="w")
-                self.canvas.create_text(cx2 - ui_scale.s(14), cy1 + ui_scale.s(46), text=gpu_val, font=ui_scale.f_primary_metric, fill=gpu_c, anchor="e")
-                self._draw_segmented_bar(cx1 + ui_scale.s(14), cy1 + ui_scale.s(60), card_w - ui_scale.s(28), ui_scale.s(9), gpu_pct, gpu_c, num_blocks=16)
-
-                ram_val = sm.value if sm else "N/A"
-                ram_pct = sm.pct if sm else None
-                ram_c = C_RED if (ram_pct and ram_pct >= 90) else (C_AMBER if (ram_pct and ram_pct >= 75) else "#37C3F5")
-                self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(96), text="SYSTEM RAM", font=ui_scale.f_secondary_metric, fill=C_TEXT_MUTED, anchor="w")
-                self.canvas.create_text(cx2 - ui_scale.s(14), cy1 + ui_scale.s(96), text=ram_val, font=ui_scale.f_primary_metric, fill=ram_c, anchor="e")
-                self._draw_segmented_bar(cx1 + ui_scale.s(14), cy1 + ui_scale.s(110), card_w - ui_scale.s(28), ui_scale.s(8), ram_pct, ram_c, num_blocks=16)
-
-                cpu_val = em.value if em else "N/A"
-                self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(140), text=f"CPU: {cpu_val}", font=ui_scale.f_secondary_metric, fill=C_TEXT_WHITE, anchor="w")
-                self.canvas.create_text(cx1 + ui_scale.s(14), cy2 - ui_scale.s(14), text=page_data.footer_right or "WORKSTATION HARDWARE", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-
-            elif p_id == "dgx_spark" and page_data:
-                if page_data.is_offline:
-                    self.canvas.create_text((cx1 + cx2) // 2, cy1 + ui_scale.s(70), text="OFFLINE", font=ui_scale.f_primary_metric_focus, fill=C_RED, anchor="center")
-                    self.canvas.create_text((cx1 + cx2) // 2, cy1 + ui_scale.s(105), text=f"LAST SEEN: {page_data.offline_sub or 'N/A'}", font=ui_scale.f_secondary_metric, fill=C_AMBER, anchor="center")
-                    self.canvas.create_text(cx1 + ui_scale.s(14), cy2 - ui_scale.s(14), text=f"ssh://{self.config.dgx_host}", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-                else:
-                    pm = page_data.primary_metric
-                    gpu_val = pm.value if pm else "N/A"
-                    gpu_pct = pm.pct if pm else None
-                    self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(46), text="DGX GPU LOAD", font=ui_scale.f_secondary_metric, fill=C_TEXT_MUTED, anchor="w")
-                    self.canvas.create_text(cx2 - ui_scale.s(14), cy1 + ui_scale.s(46), text=gpu_val, font=ui_scale.f_primary_metric, fill="#76B900", anchor="e")
-                    self._draw_segmented_bar(cx1 + ui_scale.s(14), cy1 + ui_scale.s(62), card_w - ui_scale.s(28), ui_scale.s(10), gpu_pct, "#76B900", num_blocks=16)
-                    self.canvas.create_text(cx1 + ui_scale.s(14), cy2 - ui_scale.s(14), text="NVIDIA DGX SPARK · CLUSTER", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-
-            elif p_id == "services" and page_data:
-                items = page_data.items_list or []
-                for s_idx, it in enumerate(items[:5]):
-                    sy = cy1 + ui_scale.s(44) + s_idx * ui_scale.s(26)
-                    s_name = it.get("name", "SERVICE")
-                    online = it.get("online", False)
-                    dot_c = C_GREEN if online else C_TEXT_DIM
-                    st_text = "OK" if online else "OFF"
-                    self.canvas.create_oval(cx1 + ui_scale.s(14), sy + ui_scale.s(3), cx1 + ui_scale.s(22), sy + ui_scale.s(11), fill=dot_c, outline="")
-                    self.canvas.create_text(cx1 + ui_scale.s(28), sy + ui_scale.s(7), text=s_name[:20], font=ui_scale.f_secondary_metric, fill=C_TEXT_WHITE, anchor="w")
-                    self.canvas.create_text(cx2 - ui_scale.s(14), sy + ui_scale.s(7), text=st_text, font=ui_scale.f_secondary_metric, fill=dot_c, anchor="e")
-                self.canvas.create_text(cx1 + ui_scale.s(14), cy2 - ui_scale.s(14), text="CORE SYSTEM DAEMONS", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-
-            elif p_id == "coding" and page_data:
-                pm = page_data.primary_metric
-                sm = page_data.secondary_metric
-                em = page_data.extra_metrics[0] if page_data.extra_metrics else None
-
-                repo_val = pm.value if pm else "claude-minitoo"
-                branch_val = sm.value if sm else "main"
-                state_val = sm.reset if (sm and sm.reset) else "CLEAN"
-                model_val = em.value if em else "Claude 3.7 Sonnet"
-
-                self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(48), text=f"REPO: {repo_val}", font=ui_scale.f_card_title, fill="#37C3F5", anchor="w")
-                self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(78), text=f"BRANCH: {branch_val}", font=ui_scale.f_secondary_metric, fill=C_TEXT_WHITE, anchor="w")
-                st_color = C_GREEN if "CLEAN" in state_val else C_AMBER
-                self.canvas.create_text(cx2 - ui_scale.s(14), cy1 + ui_scale.s(78), text=state_val, font=ui_scale.f_secondary_metric, fill=st_color, anchor="e")
-                self.canvas.create_text(cx1 + ui_scale.s(14), cy1 + ui_scale.s(108), text=f"MODEL: {model_val}", font=ui_scale.f_secondary_metric, fill=C_PURPLE, anchor="w")
-                self.canvas.create_text(cx1 + ui_scale.s(14), cy2 - ui_scale.s(14), text="DEVELOPER ENVIRONMENT", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-
-        total_rows = (len(cards) + num_cols - 1) // num_cols
-        return curr_y + total_rows * (card_h + gap) + ui_scale.s(6)
-
-    # --------------------------------------------------------------------------
-    # DITOO & DUAL PREVIEW PANELS
-    # --------------------------------------------------------------------------
-    def _draw_ditoo_panel(self, curr_y: int, cur_w: int) -> int:
-        margin = ui_scale.grid_margin
-        gap = ui_scale.gap
-
-        # 1. Hero Live Preview Card
-        c1_x1 = margin
-        c1_y1 = curr_y
-        c1_x2 = cur_w - margin
-        c1_y2 = c1_y1 + ui_scale.s(190)
-
-        self.canvas.create_rectangle(c1_x1, c1_y1, c1_x2, c1_y2, fill=C_CARD_BG, outline=C_CARD_BORDER, width=1)
-
-        prev_x = c1_x1 + ui_scale.s(14)
-        prev_y = c1_y1 + ui_scale.s(14)
-        active_img = self.state.ditoo_active_frame
-        if active_img is None:
-            active_img = Crypto16Renderer.render_icon_frame(self.state.ditoo_active_asset or "BTC")
-
-        scaled_img = active_img.resize((160, 160), Image.Resampling.NEAREST)
-        self._ditoo_photo = ImageTk.PhotoImage(scaled_img)
-        self.canvas.create_image(prev_x, prev_y, image=self._ditoo_photo, anchor="nw")
-        self.canvas.create_rectangle(prev_x - 1, prev_y - 1, prev_x + 160, prev_y + 160, outline="#2A384F", width=1)
-
-        info_x = prev_x + 175
-        self.canvas.create_text(info_x, c1_y1 + ui_scale.s(22), text="DITOO 16x16 LIVE DISPLAY FEED", font=ui_scale.f_card_title, fill=C_ACTIVE_CYAN, anchor="w")
-
-        conn = self.state.ditoo_connected
-        st_text = self.state.ditoo_status_text
-        st_color = C_GREEN if conn else (C_AMBER if "RECONNECTING" in st_text else C_RED)
-        self.canvas.create_text(c1_x2 - ui_scale.s(16), c1_y1 + ui_scale.s(22), text=st_text, font=ui_scale.f_badge, fill=st_color, anchor="e")
-
-        active_sym = self.state.ditoo_active_asset
-        frame_t = self.state.ditoo_active_frame_type
-        brand_raw = CRYPTO_BRAND_COLORS.get(active_sym, BRAND_COLORS.get(active_sym, C_GOLD))
-        brand_c = rgb_to_hex(brand_raw, C_GOLD)
-        self.canvas.create_text(info_x, c1_y1 + ui_scale.s(50), text="CURRENT ASSET:", font=ui_scale.f_meta, fill=C_TEXT_MUTED, anchor="w")
-        self.canvas.create_text(info_x + ui_scale.s(110), c1_y1 + ui_scale.s(50), text=f"[ {active_sym} ]", font=ui_scale.f_card_title, fill=brand_c, anchor="w")
-
-        self.canvas.create_text(info_x, c1_y1 + ui_scale.s(76), text="FRAME TYPE:", font=ui_scale.f_meta, fill=C_TEXT_MUTED, anchor="w")
-        self.canvas.create_text(info_x + ui_scale.s(110), c1_y1 + ui_scale.s(76), text=f"[ {frame_t} ]", font=ui_scale.f_secondary_metric, fill=C_BLUE, anchor="w")
-
-        last_mkt = self.state.ditoo_last_market_update
-        mkt_str = f"{int(time.time() - last_mkt)}s ago" if last_mkt > 0 else "Live"
-        self.canvas.create_text(info_x, c1_y1 + ui_scale.s(102), text="MARKET DATA:", font=ui_scale.f_meta, fill=C_TEXT_MUTED, anchor="w")
-        self.canvas.create_text(info_x + ui_scale.s(110), c1_y1 + ui_scale.s(102), text=f"{mkt_str} (Cached/Live)", font=ui_scale.f_meta, fill=C_GREEN, anchor="w")
-
-        self.canvas.create_text(info_x, c1_y1 + ui_scale.s(126), text="BLE ENDPOINT:", font=ui_scale.f_meta, fill=C_TEXT_MUTED, anchor="w")
-        self.canvas.create_text(info_x + ui_scale.s(110), c1_y1 + ui_scale.s(126), text="DitooPro-Light (BLE Data)", font=ui_scale.f_meta, fill=C_TEXT_WHITE, anchor="w")
-
-        b_val = self.config.ditoo_brightness
-        self.canvas.create_text(info_x, c1_y1 + ui_scale.s(156), text="BRIGHTNESS:", font=ui_scale.f_meta, fill=C_TEXT_MUTED, anchor="w")
-
-        b_btn_w = ui_scale.s(24)
-        b_btn_h = ui_scale.s(22)
-        b_bx1 = info_x + ui_scale.s(110)
-        self.canvas.create_rectangle(b_bx1, c1_y1 + ui_scale.s(145), b_bx1 + b_btn_w, c1_y1 + ui_scale.s(145) + b_btn_h, fill="#161F2E", outline="#25354F")
-        self.canvas.create_text(b_bx1 + b_btn_w // 2, c1_y1 + ui_scale.s(156), text="-", font=ui_scale.f_btn, fill=C_TEXT_WHITE, anchor="center")
-        self.ditoo_btn_bounds["bright_down"] = (b_bx1, c1_y1 + ui_scale.s(145), b_bx1 + b_btn_w, c1_y1 + ui_scale.s(145) + b_btn_h)
-
-        self.canvas.create_text(b_bx1 + b_btn_w + ui_scale.s(22), c1_y1 + ui_scale.s(156), text=f"{b_val}%", font=ui_scale.f_secondary_metric, fill=C_GOLD, anchor="center")
-
-        b_bx2 = b_bx1 + b_btn_w + ui_scale.s(44)
-        self.canvas.create_rectangle(b_bx2, c1_y1 + ui_scale.s(145), b_bx2 + b_btn_w, c1_y1 + ui_scale.s(145) + b_btn_h, fill="#161F2E", outline="#25354F")
-        self.canvas.create_text(b_bx2 + b_btn_w // 2, c1_y1 + ui_scale.s(156), text="+", font=ui_scale.f_btn, fill=C_TEXT_WHITE, anchor="center")
-        self.ditoo_btn_bounds["bright_up"] = (b_bx2, c1_y1 + ui_scale.s(145), b_bx2 + b_btn_w, c1_y1 + ui_scale.s(145) + b_btn_h)
-
-        curr_y = c1_y2 + gap
-
-        # 2. Crypto Rotation Card
-        c2_x1 = margin
-        c2_y1 = curr_y
-        c2_x2 = cur_w - margin
-        c2_y2 = c2_y1 + ui_scale.s(84)
-
-        self.canvas.create_rectangle(c2_x1, c2_y1, c2_x2, c2_y2, fill=C_CARD_BG, outline=C_CARD_BORDER, width=1)
-        self.canvas.create_text(c2_x1 + ui_scale.s(14), c2_y1 + ui_scale.s(16), text="─── [ CRYPTO ASSETS ROTATION ]", font=ui_scale.f_card_title, fill=C_GOLD, anchor="w")
-
-        cr_on = self.config.ditoo_enabled_crypto_page
-        cr_btn_text = "CRYPTO: ENABLED" if cr_on else "CRYPTO: DISABLED"
-        cr_btn_fg = C_GREEN if cr_on else C_TEXT_MUTED
-        cr_btn_bg = "#0E2419" if cr_on else "#151B27"
-        cr_w = ui_scale.s(135)
-        self.canvas.create_rectangle(c2_x2 - cr_w - ui_scale.s(14), c2_y1 + ui_scale.s(8), c2_x2 - ui_scale.s(14), c2_y1 + ui_scale.s(28), fill=cr_btn_bg, outline="#203040")
-        self.canvas.create_text(c2_x2 - cr_w // 2 - ui_scale.s(14), c2_y1 + ui_scale.s(18), text=cr_btn_text, font=ui_scale.f_btn, fill=cr_btn_fg, anchor="center")
-        self.ditoo_btn_bounds["crypto_master"] = (c2_x2 - cr_w - ui_scale.s(14), c2_y1 + ui_scale.s(8), c2_x2 - ui_scale.s(14), c2_y1 + ui_scale.s(28))
-
-        coins = ["btc", "eth", "sol", "doge", "pepe"]
-        btn_w = ui_scale.s(128)
-        bx_start = c2_x1 + ui_scale.s(14)
-        for i, coin in enumerate(coins):
-            bx1 = bx_start + i * (btn_w + ui_scale.s(8))
-            by1 = c2_y1 + ui_scale.s(34)
-            bx2 = bx1 + btn_w
-            by2 = by1 + ui_scale.s(40)
-
-            is_coin_on = (coin in self.config.ditoo_enabled_cryptos)
-            c_bg = "#0C231A" if is_coin_on else "#0E131D"
-            c_border = "#2E8B57" if is_coin_on else "#1A2230"
-
-            self.canvas.create_rectangle(bx1, by1, bx2, by2, fill=c_bg, outline=c_border, width=1)
-            mark = "[✓]" if is_coin_on else "[ ]"
-            coin_raw = CRYPTO_BRAND_COLORS.get(coin.upper(), C_TEXT_WHITE)
-            coin_color = rgb_to_hex(coin_raw, C_TEXT_WHITE) if is_coin_on else C_TEXT_DIM
-            self.canvas.create_text(bx1 + ui_scale.s(8), by1 + ui_scale.s(13), text=f"{mark} {coin.upper()}", font=ui_scale.f_secondary_metric, fill=coin_color, anchor="w")
-
-            asset_data = self.ditoo._crypto_data.get(coin)
-            if asset_data:
-                p_str = format_abbreviated_price(asset_data.price)
-                d_str, d_col = format_delta_pct(asset_data.change_24h_pct)
-                self.canvas.create_text(bx1 + ui_scale.s(8), by1 + ui_scale.s(28), text=f"{p_str} {d_str}", font=ui_scale.f_meta, fill=rgb_to_hex(d_col, C_GREEN) if is_coin_on else C_TEXT_DIM, anchor="w")
-            else:
-                self.canvas.create_text(bx1 + ui_scale.s(8), by1 + ui_scale.s(28), text="Loading...", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-
-            self.ditoo_crypto_bounds[coin] = (bx1, by1, bx2, by2)
-
-        curr_y = c2_y2 + gap
-
-        # 3. Stock Tickers Card
-        tickers = self.config.ditoo_stock_tickers
-        c3_h = ui_scale.s(45) + max(1, len(tickers)) * ui_scale.s(28) + ui_scale.s(10)
-        c3_x1 = margin
-        c3_y1 = curr_y
-        c3_x2 = cur_w - margin
-        c3_y2 = c3_y1 + c3_h
-
-        self.canvas.create_rectangle(c3_x1, c3_y1, c3_x2, c3_y2, fill=C_CARD_BG, outline=C_CARD_BORDER, width=1)
-        self.canvas.create_text(c3_x1 + ui_scale.s(14), c3_y1 + ui_scale.s(18), text="─── [ US STOCK TICKERS ROTATION ]", font=ui_scale.f_card_title, fill=C_ACTIVE_CYAN, anchor="w")
-
-        st_on = self.config.ditoo_enabled_stock_page
-        st_btn_text = "STOCKS: ENABLED" if st_on else "STOCKS: DISABLED"
-        st_btn_fg = C_GREEN if st_on else C_TEXT_MUTED
-        st_btn_bg = "#0E2419" if st_on else "#151B27"
-        st_w = ui_scale.s(135)
-        self.canvas.create_rectangle(c3_x2 - st_w - ui_scale.s(120), c3_y1 + ui_scale.s(8), c3_x2 - ui_scale.s(120), c3_y1 + ui_scale.s(28), fill=st_btn_bg, outline="#203040")
-        self.canvas.create_text(c3_x2 - st_w // 2 - ui_scale.s(120), c3_y1 + ui_scale.s(18), text=st_btn_text, font=ui_scale.f_btn, fill=st_btn_fg, anchor="center")
-        self.ditoo_btn_bounds["stock_master"] = (c3_x2 - st_w - ui_scale.s(120), c3_y1 + ui_scale.s(8), c3_x2 - ui_scale.s(120), c3_y1 + ui_scale.s(28))
-
-        add_w = ui_scale.s(104)
-        self.canvas.create_rectangle(c3_x2 - add_w - ui_scale.s(10), c3_y1 + ui_scale.s(8), c3_x2 - ui_scale.s(10), c3_y1 + ui_scale.s(28), fill="#132438", outline=C_ACTIVE_CYAN)
-        self.canvas.create_text(c3_x2 - add_w // 2 - ui_scale.s(10), c3_y1 + ui_scale.s(18), text="+ ADD TICKER", font=ui_scale.f_btn, fill=C_ACTIVE_CYAN, anchor="center")
-        self.ditoo_btn_bounds["add_stock"] = (c3_x2 - add_w - ui_scale.s(10), c3_y1 + ui_scale.s(8), c3_x2 - ui_scale.s(10), c3_y1 + ui_scale.s(28))
-
-        row_h = ui_scale.s(28)
-        for idx, sym in enumerate(tickers):
-            ry = c3_y1 + ui_scale.s(38) + idx * row_h
-            row_bg = "#141A28" if idx % 2 == 0 else "#0F1420"
-            self.canvas.create_rectangle(c3_x1 + ui_scale.s(14), ry, c3_x2 - ui_scale.s(14), ry + row_h - ui_scale.s(4), fill=row_bg, outline="#1B2434", width=1)
-
-            self.canvas.create_text(c3_x1 + ui_scale.s(24), ry + row_h // 2 - ui_scale.s(2), text=f"#{idx + 1}", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-
-            sym_raw = BRAND_COLORS.get(sym, C_ACTIVE_CYAN)
-            sym_col = rgb_to_hex(sym_raw, C_ACTIVE_CYAN)
-            self.canvas.create_text(c3_x1 + ui_scale.s(60), ry + row_h // 2 - ui_scale.s(2), text=sym, font=ui_scale.f_secondary_metric, fill=sym_col, anchor="w")
-
-            sq = self.ditoo._stock_data.get(sym)
-            if sq:
-                price_str = f"${sq.price:.2f}"
-                sign = "+" if sq.change_pct >= 0 else ""
-                delta_str = f"{sign}{sq.change_pct:.1f}%"
-                delta_col = C_GREEN if sq.change_pct >= 0 else C_RED
-                self.canvas.create_text(c3_x1 + ui_scale.s(140), ry + row_h // 2 - ui_scale.s(2), text=price_str, font=ui_scale.f_secondary_metric, fill=C_TEXT_WHITE, anchor="w")
-                self.canvas.create_text(c3_x1 + ui_scale.s(220), ry + row_h // 2 - ui_scale.s(2), text=delta_str, font=ui_scale.f_secondary_metric, fill=delta_col, anchor="w")
-            else:
-                self.canvas.create_text(c3_x1 + ui_scale.s(140), ry + row_h // 2 - ui_scale.s(2), text="Polling...", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-
-            ax = c3_x2 - ui_scale.s(110)
-            a_btn_w = ui_scale.s(24)
-            a_btn_h = row_h - ui_scale.s(8)
-
-            self.canvas.create_rectangle(ax, ry + ui_scale.s(2), ax + a_btn_w, ry + ui_scale.s(2) + a_btn_h, fill="#1B2638", outline="#293950")
-            self.canvas.create_text(ax + a_btn_w // 2, ry + a_btn_h // 2 + ui_scale.s(2), text="▲", font=ui_scale.f_btn, fill=C_TEXT_WHITE, anchor="center")
-            self.ditoo_stock_bounds[f"up_{idx}"] = (ax, ry + ui_scale.s(2), ax + a_btn_w, ry + ui_scale.s(2) + a_btn_h)
-
-            self.canvas.create_rectangle(ax + a_btn_w + ui_scale.s(4), ry + ui_scale.s(2), ax + 2 * a_btn_w + ui_scale.s(4), ry + ui_scale.s(2) + a_btn_h, fill="#1B2638", outline="#293950")
-            self.canvas.create_text(ax + a_btn_w + ui_scale.s(4) + a_btn_w // 2, ry + a_btn_h // 2 + ui_scale.s(2), text="▼", font=ui_scale.f_btn, fill=C_TEXT_WHITE, anchor="center")
-            self.ditoo_stock_bounds[f"down_{idx}"] = (ax + a_btn_w + ui_scale.s(4), ry + ui_scale.s(2), ax + 2 * a_btn_w + ui_scale.s(4), ry + ui_scale.s(2) + a_btn_h)
-
-            self.canvas.create_rectangle(ax + 2 * a_btn_w + ui_scale.s(8), ry + ui_scale.s(2), ax + 3 * a_btn_w + ui_scale.s(8), ry + ui_scale.s(2) + a_btn_h, fill="#2D1414", outline="#502020")
-            self.canvas.create_text(ax + 2 * a_btn_w + ui_scale.s(8) + a_btn_w // 2, ry + a_btn_h // 2 + ui_scale.s(2), text="✖", font=ui_scale.f_btn, fill=C_RED, anchor="center")
-            self.ditoo_stock_bounds[f"del_{idx}"] = (ax + 2 * a_btn_w + ui_scale.s(8), ry + ui_scale.s(2), ax + 3 * a_btn_w + ui_scale.s(8), ry + ui_scale.s(2) + a_btn_h)
-
-        curr_y = c3_y2 + gap
-        return curr_y + ui_scale.s(10)
-
-    def _get_page_authority_badge(self, page: Optional[PageData]) -> Tuple[str, str]:
-        """Return (label, color) truthfully distinguishing LIVE, STALE, and UNAVAILABLE data."""
-        if page is None or page.is_offline:
-            return ("UNAVAILABLE", C_RED)
+            end_y = self._draw_overview_canvas(cur_w)
+
+        view_h = max(self.canvas.winfo_height(), ui_scale.s(540))
+        content_h = max(view_h, end_y + ui_scale.s(20))
+        self.canvas.configure(scrollregion=(0, 0, cur_w, content_h))
+
+        # Show vertical scrollbar only when content actually overflows viewport
+        if end_y + ui_scale.s(12) > view_h:
+            if not self.canvas_vscroll.winfo_ismapped():
+                self.canvas_vscroll.pack(side="right", fill="y")
+        else:
+            if self.canvas_vscroll.winfo_ismapped():
+                self.canvas_vscroll.pack_forget()
+
+        self._schedule_next_refresh()
+
+    # ==========================================================================
+    # SHARED DRAWING PRIMITIVES (OPTION B GRAPHITE + HAIRLINE + SMOOTH BARS)
+    # ==========================================================================
+    def _draw_panel_box(self, x1: int, y1: int, x2: int, y2: int, title: str, right_text: str = "", right_color: str = P["text_muted"]) -> int:
+        """Draw an Option B panel with crisp 1px border and #13171E header bar. Returns body_y."""
+        hdr_h = ui_scale.s(34)
+        self.canvas.create_rectangle(x1, y1, x2, y2, fill=P["bg_panel"], outline=P["border"], width=1)
+        self.canvas.create_rectangle(x1 + 1, y1 + 1, x2 - 1, y1 + hdr_h, fill=P["bg_panel_hdr"], outline="")
+        self.canvas.create_line(x1, y1 + hdr_h, x2, y1 + hdr_h, fill=P["border"], width=1)
+        self.canvas.create_text(
+            x1 + ui_scale.s(14), y1 + hdr_h // 2,
+            text=title, font=ui_scale.f_section_title, fill=P["text_primary"], anchor="w",
+        )
+        if right_text:
+            self.canvas.create_text(
+                x2 - ui_scale.s(14), y1 + hdr_h // 2,
+                text=right_text, font=ui_scale.f_mono_meta, fill=right_color, anchor="e",
+            )
+        return y1 + hdr_h
+
+    def _draw_progress_bar(self, x: int, y: int, width: int, height: int, pct: Optional[float], fill_color: str):
+        """Draw a slim modern progress bar (no retro neon blocks on desktop)."""
+        self.canvas.create_rectangle(x, y, x + width, y + height, fill=P["track_bg"], outline="")
+        if pct is not None:
+            clamped = max(0.0, min(100.0, float(pct)))
+            fw = int(round((clamped / 100.0) * width))
+            if fw > 0:
+                self.canvas.create_rectangle(x, y, x + fw, y + height, fill=fill_color, outline="")
+
+    def _draw_sparkline(self, x1: int, y1: int, x2: int, y2: int, points: List[float], color: str):
+        if not points or len(points) < 2:
+            # Subtle flat placeholder line while loading
+            mid = (y1 + y2) // 2
+            self.canvas.create_line(x1, mid, x2, mid, fill=P["border"], width=1)
+            return
+        mn, mx = min(points), max(points)
+        span = (mx - mn) if mx != mn else 1.0
+        n = len(points)
+        coords: List[float] = []
+        for i, v in enumerate(points):
+            px = x1 + i * ((x2 - x1) / (n - 1))
+            py = y2 - ((v - mn) / span) * (y2 - y1)
+            coords.extend([px, py])
+        self.canvas.create_line(*coords, fill=color, width=max(1, ui_scale.s(2)), smooth=False)
+
+    def _get_authority_meta(self, page: Optional[PageData]) -> Tuple[str, str]:
+        if page is None:
+            return ("Syncing", P["text_muted"])
+        if page.badge == "NOT CONFIGURED":
+            return ("Optional", P["text_muted"])
+        if page.is_offline:
+            return ("Offline", P["red_text"])
         auths = set()
-        if page.primary_metric and page.primary_metric.authority:
-            auths.add(page.primary_metric.authority.upper())
-        if page.secondary_metric and page.secondary_metric.authority:
-            auths.add(page.secondary_metric.authority.upper())
-        for m in (page.extra_metrics or []):
-            if m.authority:
+        for m in (page.primary_metric, page.secondary_metric):
+            if m and m.authority:
                 auths.add(m.authority.upper())
         for v in (page.metrics_provenance or {}).values():
             if v:
                 auths.add(str(v).upper())
-        if "STALE_CACHE" in auths or "STALE" in auths:
-            return ("STALE CACHE", C_AMBER)
-        if "AUTHORITATIVE" in auths or "CALCULATED" in auths or page.stocks_data or page.signals_data or page.sparkline_data or page.items_list:
-            return ("LIVE DATA", C_GREEN)
-        if "UNAVAILABLE" in auths:
-            return ("UNAVAILABLE", C_RED)
-        return ("LIVE DATA", C_GREEN)
+        if any("STALE" in a for a in auths):
+            return ("Stale", P["amber_text"])
+        if any("AUTHORITATIVE" in a or "CALCULATED" in a for a in auths) or page.stocks_data or page.signals_data or page.sparkline_data or page.items_list:
+            return ("Live", P["green_text"])
+        if any("UNAVAILABLE" in a for a in auths):
+            return ("N/A", P["text_muted"])
+        return ("Live", P["green_text"])
 
-    def _draw_minitoo_device_hero(self, curr_y: int, cur_w: int) -> int:
-        """
-        Draw the central physical Divoom MiniToo device preview hero panel.
-        Displays the exact live 128x128 pixel screen inside a retro MiniToo bezel,
-        truthful data authority badge, hardware status, and direct page controls.
-        """
-        margin = ui_scale.grid_margin
-        gap = ui_scale.gap
-        x1 = margin
-        y1 = curr_y
-        x2 = cur_w - margin
+    def _draw_pill_badge(self, x_right: int, y_center: int, text: str, fg: str, bg: str, border: str):
+        pad_x = ui_scale.s(7)
+        h = ui_scale.s(18)
+        est_w = max(ui_scale.s(42), len(text) * ui_scale.s(6) + pad_x * 2)
+        x1 = x_right - est_w
+        y1 = y_center - h // 2
+        self.canvas.create_rectangle(x1, y1, x_right, y1 + h, fill=bg, outline=border, width=1)
+        self.canvas.create_text((x1 + x_right) // 2, y_center, text=text, font=ui_scale.f_badge, fill=fg, anchor="center")
 
-        # Responsive sizing for the MiniToo screen preview
-        screen_px = ui_scale.s(152)
-        bezel_pad = ui_scale.s(12)
-        hero_h = max(ui_scale.s(216), screen_px + bezel_pad * 2 + ui_scale.s(38))
-        y2 = y1 + hero_h
+    # ==========================================================================
+    # VIEW 1: OVERVIEW (FAITHFUL OPTION B DENSE DEVELOPER WORKSPACE)
+    # ==========================================================================
+    def _draw_overview_canvas(self, cur_w: int) -> int:
+        pad = ui_scale.s(14)
+        gap = ui_scale.s(12)
+        avail_w = max(ui_scale.s(360), cur_w - 2 * pad)
+        y = pad
 
-        is_conn = self.state.minitoo_connected
-        st_code = getattr(self.state, "minitoo_state", "CONNECTED" if is_conn else "OFFLINE").upper()
-        border_col = "#1B4D36" if is_conn else "#223048"
+        # --- 1. COMPACT 4-CARD KPI RIBBON ---
+        y = self._draw_kpi_ribbon(pad, y, avail_w, gap)
+        y += gap
 
-        # Outer hero card
-        self.canvas.create_rectangle(x1, y1, x2, y2, fill="#0D131F", outline=border_col, width=1)
-        # Subtle top cyan accent bar
-        self.canvas.create_rectangle(x1, y1, x2, y1 + 2, fill=C_ACTIVE_CYAN if is_conn else "#243752", outline="")
+        # --- 2. TRADINGVIEW-STYLE TABBED MARKETS WATCHLIST ---
+        y = self._draw_watchlist_panel(pad, y, avail_w, max_rows=5)
+        y += gap
 
-        # --- LEFT: Physical MiniToo Retro Bezel + Live Pixel Frame ---
-        bx1 = x1 + ui_scale.s(20)
-        by1 = y1 + ui_scale.s(14)
-        bx2 = bx1 + screen_px + bezel_pad * 2
-        by2 = by1 + screen_px + bezel_pad * 2
-
-        # Hardware chassis bezel
-        self.canvas.create_rectangle(bx1, by1, bx2, by2, fill="#151C2B", outline="#2F405C", width=2)
-        sx = bx1 + bezel_pad
-        sy = by1 + bezel_pad
-
-        mini_img = self.minitoo._render_active_frame()
-        if mini_img is not None:
-            m_scaled = mini_img.resize((screen_px, screen_px), Image.Resampling.NEAREST)
-            self._minitoo_photo = ImageTk.PhotoImage(m_scaled)
-            self.canvas.create_image(sx, sy, image=self._minitoo_photo, anchor="nw")
-            self.canvas.create_rectangle(sx - 1, sy - 1, sx + screen_px, sy + screen_px, outline="#080B12", width=1)
+        # --- 3. BOTTOM 2-COLUMN SPLIT: AI PROVIDERS + WORKSTATION/AGENTS ---
+        two_col = avail_w >= ui_scale.s(660)
+        if two_col:
+            col_w = (avail_w - gap) // 2
+            y_left = self._draw_ai_summary_panel(pad, y, col_w)
+            y_right = self._draw_workstation_summary_panel(pad + col_w + gap, y, avail_w - col_w - gap)
+            y = max(y_left, y_right)
         else:
-            self.canvas.create_rectangle(sx, sy, sx + screen_px, sy + screen_px, fill="#090D16", outline="#1F2B40")
-            self.canvas.create_text(
-                sx + screen_px // 2,
-                sy + screen_px // 2,
-                text="LOADING\nLIVE FRAME...",
-                font=ui_scale.f_meta,
-                fill=C_TEXT_DIM,
-                anchor="center",
-                justify="center",
-            )
+            y = self._draw_ai_summary_panel(pad, y, avail_w)
+            y += gap
+            y = self._draw_workstation_summary_panel(pad, y, avail_w)
 
-        # Tiny hardware status LED + model label under bezel
-        led_col = C_GREEN if is_conn else C_AMBER
-        self.canvas.create_oval(
-            bx1 + ui_scale.s(4), by2 + ui_scale.s(6),
-            bx1 + ui_scale.s(10), by2 + ui_scale.s(12),
-            fill=led_col, outline="",
-        )
-        self.canvas.create_text(
-            bx1 + ui_scale.s(16),
-            by2 + ui_scale.s(9),
-            text="DIVOOM MINITOO · 160×128 IPS",
-            font=ui_scale.f_meta,
-            fill=C_TEXT_DIM,
-            anchor="w",
-        )
+        return y
 
-        # --- RIGHT: Active Page Info, Authority Pill & Controls ---
-        rx = bx2 + ui_scale.s(26)
-        ry = y1 + ui_scale.s(18)
+    def _draw_kpi_ribbon(self, x_start: int, y_start: int, avail_w: int, gap: int) -> int:
+        codex_pd = self.state.get_page("codex")
+        gemini_pd = self.state.get_page("gemini")
+        pc_pd = self.state.get_page("local_pc")
+        btc_pd = self.state.get_page("btc")
 
-        active_page_id = self.state.minitoo_active_page
-        active_pages = self.config.get_active_pages()
-        page_idx = (active_pages.index(active_page_id) + 1) if active_page_id in active_pages else 1
-        page_label = PAGE_LABELS.get(active_page_id, active_page_id.upper()).upper()
-        page_data = self.state.get_page(active_page_id)
-        auth_label, auth_col = self._get_page_authority_badge(page_data)
+        # Codex KPI
+        c_pm = codex_pd.primary_metric if codex_pd else None
+        c_sm = codex_pd.secondary_metric if codex_pd else None
+        c_pct = c_pm.remaining_pct if (c_pm and c_pm.remaining_pct is not None) else (c_pm.pct if c_pm else None)
+        c_wk = c_sm.remaining_pct if (c_sm and c_sm.remaining_pct is not None) else (c_sm.pct if c_sm else None)
+        c_auth, c_auth_c = self._get_authority_meta(codex_pd)
+        c_val = f"{int(c_pct)}%" if c_pct is not None else "N/A"
+        c_unit = "left" if c_pct is not None else ""
+        c_reset = (c_pm.reset or "").replace("RESET", "").strip() if c_pm else ""
+        c_sub = f"Week {int(c_wk)}%" + (f" · {c_reset}" if c_reset and c_reset != "N/A" else "") if c_wk is not None else "5h / Weekly quota"
 
-        # Eyebrow label
-        self.canvas.create_text(
-            rx, ry,
-            text=f"LIVE DEVICE PREVIEW  ·  PAGE {page_idx}/{max(1, len(active_pages))}",
-            font=ui_scale.f_meta,
-            fill=C_ACTIVE_CYAN,
-            anchor="w",
-        )
+        # Gemini KPI
+        g_pm = gemini_pd.primary_metric if gemini_pd else None
+        g_sm = gemini_pd.secondary_metric if gemini_pd else None
+        g_pct = g_pm.remaining_pct if (g_pm and g_pm.remaining_pct is not None) else (g_pm.pct if g_pm else None)
+        g_fl = g_sm.remaining_pct if (g_sm and g_sm.remaining_pct is not None) else (g_sm.pct if g_sm else None)
+        g_auth, g_auth_c = self._get_authority_meta(gemini_pd)
+        g_val = f"{int(g_pct)}%" if g_pct is not None else "N/A"
+        g_unit = "left" if g_pct is not None else ""
+        g_reset = (g_pm.reset or "").replace("RESET", "").strip() if g_pm else ""
+        g_sub = f"Flash {int(g_fl)}%" + (f" · {g_reset}" if g_reset and g_reset != "N/A" else "") if g_fl is not None else "Pro / Flash quota"
 
-        # Main Active Page Title
-        self.canvas.create_text(
-            rx, ry + ui_scale.s(24),
-            text=page_label,
-            font=ui_scale.f_section_title,
-            fill=C_TEXT_WHITE,
-            anchor="w",
-        )
+        # Local PC GPU KPI
+        pc_pm = pc_pd.primary_metric if pc_pd else None
+        pc_sm = pc_pd.secondary_metric if pc_pd else None
+        pc_em = (pc_pd.extra_metrics[0] if (pc_pd and pc_pd.extra_metrics) else None)
+        gpu_name = (pc_pd.footer_left if (pc_pd and pc_pd.footer_left) else "Local GPU")[:16]
+        gpu_temp = (pc_pm.reset or "").replace("TEMP", "").strip() if pc_pm else ""
+        pc_val = pc_pm.value if pc_pm else "…"
+        pc_sub = f"CPU {pc_em.value if pc_em else '—'} · RAM {pc_sm.value if pc_sm else '—'}"
 
-        # Status + Authority Badges Row
-        badge_y = ry + ui_scale.s(48)
-        port_shown = getattr(self.minitoo, "port", None) or self.config.minitoo_port or "AUTO"
-        hw_text = f"● CONNECTED ({port_shown})" if is_conn else f"○ {st_code} ({port_shown})"
-        hw_col = C_GREEN if is_conn else (C_RED if "OFF" in st_code or "NOT FOUND" in st_code else C_AMBER)
+        # BTC Spot KPI
+        btc_val = btc_pd.primary_metric.value if (btc_pd and btc_pd.primary_metric) else "…"
+        btc_chg = btc_pd.sparkline_change if btc_pd else ""
+        btc_chg_c = P["green_text"] if not btc_chg.startswith("-") else P["red_text"]
+        btc_hi = btc_pd.sparkline_high if btc_pd else ""
+        btc_lo = btc_pd.sparkline_low if btc_pd else ""
+        btc_sub = f"24h {btc_lo}–{btc_hi}" if (btc_hi and btc_lo) else "CoinGecko spot"
 
-        self.canvas.create_text(
-            rx, badge_y,
-            text=hw_text,
-            font=ui_scale.f_secondary_metric,
-            fill=hw_col,
-            anchor="w",
-        )
-
-        # Data Authority Pill on right side of hero
-        pill_text = f"● {auth_label}"
-        self.canvas.create_text(
-            x2 - ui_scale.s(20), badge_y,
-            text=pill_text,
-            font=ui_scale.f_meta,
-            fill=auth_col,
-            anchor="e",
-        )
-
-        # Subtle info line (source / knob / mode)
-        bt_mode = getattr(self.config, "minitoo_bt_mode", "NORMAL").replace("_", " ")
-        knob_txt = "KNOB ON" if getattr(self.config, "minitoo_knob_enabled", True) else "KNOB OFF"
-        src_txt = (page_data.source_info[:42] if (page_data and page_data.source_info) else f"{bt_mode} · {knob_txt}")
-        self.canvas.create_text(
-            rx, badge_y + ui_scale.s(22),
-            text=f"{src_txt}  ·  Click any card below to send to MiniToo",
-            font=ui_scale.f_meta,
-            fill=C_TEXT_DIM,
-            anchor="w",
-        )
-
-        # Action Buttons Row (PREV, NEXT, AUTO CYCLE, DEVICE/FIX)
-        btn_y1 = y2 - ui_scale.s(46)
-        btn_y2 = y2 - ui_scale.s(16)
-        btn_x = rx
-        btn_gap = ui_scale.s(8)
-
-        auto_on = self.config.auto_cycle
-        buttons = [
-            ("prev", "◀ PREV", ui_scale.s(84), "#111A2B", C_TEXT_WHITE, "#273854"),
-            ("next", "NEXT ▶", ui_scale.s(84), "#111A2B", C_TEXT_WHITE, "#273854"),
-            (
-                "autocycle",
-                f"CYCLE: {'ON' if auto_on else 'OFF'}",
-                ui_scale.s(106),
-                "#0D261B" if auto_on else "#111A2B",
-                C_GREEN if auto_on else C_TEXT_MUTED,
-                "#1B4D36" if auto_on else "#273854",
-            ),
-            (
-                "device_panel",
-                "HARDWARE" if is_conn else "⚡ FIX LINK",
-                ui_scale.s(108),
-                "#111A2B" if is_conn else "#0E2D20",
-                C_ACTIVE_CYAN if is_conn else C_GREEN,
-                "#1C3B52" if is_conn else "#1E6647",
-            ),
+        kpis = [
+            ("codex", "Codex 5h", c_auth, c_auth_c, c_val, c_unit, c_sub),
+            ("gemini", "Gemini Pro", g_auth, g_auth_c, g_val, g_unit, g_sub),
+            ("local_pc", gpu_name, gpu_temp or "Live", P["text_secondary"], pc_val, "GPU", pc_sub),
+            ("btc", "BTC Spot", btc_chg or "Live", btc_chg_c if btc_chg else P["text_muted"], btc_val, "", btc_sub),
         ]
 
-        for b_key, b_text, b_w, b_bg, b_fg, b_out in buttons:
-            if btn_x + b_w <= x2 - ui_scale.s(12):
-                self.canvas.create_rectangle(btn_x, btn_y1, btn_x + b_w, btn_y2, fill=b_bg, outline=b_out, width=1)
-                self.canvas.create_text(
-                    btn_x + b_w // 2,
-                    (btn_y1 + btn_y2) // 2,
-                    text=b_text,
-                    font=ui_scale.f_btn,
-                    fill=b_fg,
-                    anchor="center",
-                )
-                self.hero_btn_bounds[b_key] = (btn_x, btn_y1, btn_x + b_w, btn_y2)
-                btn_x += b_w + btn_gap
+        cols = 4 if avail_w >= ui_scale.s(640) else 2
+        card_w = (avail_w - (cols - 1) * gap) // cols
+        card_h = ui_scale.s(82)
 
-        return y2 + gap + ui_scale.s(4)
+        for idx, (pid, label, right_t, right_c, main_val, unit, sub_txt) in enumerate(kpis):
+            col = idx % cols
+            row = idx // cols
+            cx1 = x_start + col * (card_w + gap)
+            cy1 = y_start + row * (card_h + gap)
+            cx2 = cx1 + card_w
+            cy2 = cy1 + card_h
 
-    def _draw_dual_preview_panel(self, curr_y: int, cur_w: int) -> int:
-        margin = ui_scale.grid_margin
-        gap = ui_scale.gap
-        c_x1 = margin
-        c_y1 = curr_y
-        c_x2 = cur_w - margin
-        c_y2 = c_y1 + ui_scale.s(290)
+            key = f"kpi_{pid}"
+            is_act = (self.state.minitoo_active_page == pid)
+            is_hov = (self.hovered_key == key)
+            outline = P["accent"] if is_act else (P["border_hover"] if is_hov else P["border"])
+            fill = P["bg_active"] if is_act else (P["bg_hover"] if is_hov else P["bg_panel"])
 
-        self.canvas.create_rectangle(c_x1, c_y1, c_x2, c_y2, fill=C_CARD_BG, outline=C_CARD_BORDER, width=1)
-
-        # Left: MiniToo 160x128 Preview
-        mx = c_x1 + ui_scale.s(24)
-        my = c_y1 + ui_scale.s(40)
-        self.canvas.create_text(mx, c_y1 + ui_scale.s(20), text="MINITOO DISPLAY (160x128 LCD)", font=ui_scale.f_card_title, fill=C_ACTIVE_CYAN, anchor="w")
-
-        mini_img = self.minitoo._render_active_frame()
-        if mini_img:
-            m_scaled = mini_img.resize((192, 154), Image.Resampling.NEAREST)
-            self._minitoo_photo = ImageTk.PhotoImage(m_scaled)
-            self.canvas.create_image(mx, my, image=self._minitoo_photo, anchor="nw")
-            self.canvas.create_rectangle(mx - 1, my - 1, mx + 192, my + 154, outline="#2A384F", width=1)
-        else:
-            self.canvas.create_rectangle(mx, my, mx + 192, my + 154, fill="#0B0F17", outline="#1F2633")
-            self.canvas.create_text(mx + 96, my + 77, text="MiniToo Standby", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="center")
-
-        p_name = self.state.minitoo_active_page.upper()
-        self.canvas.create_text(mx, my + 168, text=f"ACTIVE PAGE: [ {p_name} ]", font=ui_scale.f_secondary_metric, fill=C_TEXT_WHITE, anchor="w")
-        m_conn = "CONNECTED" if self.state.minitoo_connected else "NOT FOUND"
-        m_col = C_GREEN if self.state.minitoo_connected else C_AMBER
-        self.canvas.create_text(mx, my + 188, text=f"PORT: {self.config.minitoo_port} ({m_conn})", font=ui_scale.f_meta, fill=m_col, anchor="w")
-
-        # Right: Ditoo 16x16 Preview
-        dx = c_x1 + ui_scale.s(360)
-        dy = c_y1 + ui_scale.s(40)
-        self.canvas.create_text(dx, c_y1 + ui_scale.s(20), text="DITOO DISPLAY (16x16 RGB LED MATRIX)", font=ui_scale.f_card_title, fill=C_GOLD, anchor="w")
-
-        active_img = self.state.ditoo_active_frame
-        if active_img is None:
-            active_img = Crypto16Renderer.render_icon_frame(self.state.ditoo_active_asset or "BTC")
-
-        d_scaled = active_img.resize((154, 154), Image.Resampling.NEAREST)
-        self._ditoo_photo = ImageTk.PhotoImage(d_scaled)
-        self.canvas.create_image(dx, dy, image=self._ditoo_photo, anchor="nw")
-        self.canvas.create_rectangle(dx - 1, dy - 1, dx + 154, dy + 154, outline="#2A384F", width=1)
-
-        d_asset = self.state.ditoo_active_asset
-        d_frame = self.state.ditoo_active_frame_type
-        self.canvas.create_text(dx, dy + 168, text=f"ASSET: [ {d_asset} ] - {d_frame}", font=ui_scale.f_secondary_metric, fill=C_TEXT_WHITE, anchor="w")
-        d_conn = "CONNECTED" if self.state.ditoo_connected else "RECONNECTING"
-        d_col = C_GREEN if self.state.ditoo_connected else C_AMBER
-        self.canvas.create_text(dx, dy + 188, text=f"BLE: {self.config.ditoo_mac} ({d_conn})", font=ui_scale.f_meta, fill=d_col, anchor="w")
-
-        return c_y2 + gap
-
-    # --------------------------------------------------------------------------
-    # FOOTER BAR
-    # --------------------------------------------------------------------------
-    def _draw_footer(self, curr_y: int, cur_w: int):
-        fy = curr_y + ui_scale.s(16)
-        target = getattr(self.config, "target_device", "minitoo").upper()
-        margin = ui_scale.grid_margin
-        self.canvas.create_line(0, fy - ui_scale.s(8), cur_w, fy - ui_scale.s(8), fill="#151D2A", width=1)
-
-        if target == "DITOO":
-            active_a = self.state.ditoo_active_asset
-            active_f = self.state.ditoo_active_frame_type
-            rot_str = " | AUTO-ROTATION: ON" if self.config.ditoo_auto_rotation else " | ROTATION: PAUSED"
-            foot_text = f"TARGET: [ DITOO 16x16 ]  |  ACTIVE ASSET: [ {active_a} ] ({active_f}){rot_str}"
-        elif target == "PREVIEW":
-            foot_text = "TARGET: [ DUAL PREVIEW ]  |  MINITOO (160x128) + DITOO (16x16)"
-        else:
-            active_p = self.state.minitoo_active_page.upper()
-            cycle_str = " | AUTO-CYCLE: ON" if self.config.auto_cycle else ""
-            focus_str = f" | FOCUS: {self.focus_section}" if self.focus_section else ""
-            foot_text = f"TARGET: [ MINITOO ]  |  ACTIVE PAGE: [ {active_p} ]{cycle_str}{focus_str}"
-
-        self.canvas.create_text(
-            margin,
-            fy + ui_scale.s(6),
-            text=foot_text,
-            font=ui_scale.f_btn,
-            fill=C_ACTIVE_CYAN,
-            anchor="w",
-        )
-
-        scale_text = f"SCALE: {self.config.ui_scale} ({int(ui_scale.factor * 100)}%)  |  Ctrl+, Settings  |  1..5 Presets  |  F11 Fullscreen"
-        self.canvas.create_text(
-            cur_w - margin,
-            fy + ui_scale.s(6),
-            text=scale_text,
-            font=ui_scale.f_meta,
-            fill=C_TEXT_DIM,
-            anchor="e",
-        )
-
-    # ==========================================================================
-    # CARD DRAWING ROUTINES (Milestone 14 Typography Hierarchy Polish)
-    # ==========================================================================
-    def _draw_card(
-        self,
-        page_id: str,
-        data: Optional[PageData],
-        x1: int,
-        y1: int,
-        x2: int,
-        y2: int,
-        is_active: bool,
-        is_hover: bool,
-        is_enabled: bool,
-    ):
-        if not is_enabled:
-            border_color = "#151B26"
-            border_w = 1
-            bg_color = "#0B0F17"
-        elif is_active:
-            border_color = C_ACTIVE_CYAN
-            border_w = 2
-            bg_color = "#121A2B"
-        elif is_hover:
-            border_color = C_CARD_HOVER
-            border_w = 1
-            bg_color = "#141A28"
-        else:
-            border_color = C_CARD_BORDER
-            border_w = 1
-            bg_color = C_CARD_BG
-
-        self.canvas.create_rectangle(x1, y1, x2, y2, fill=bg_color, outline=border_color, width=border_w)
-
-        # Card Title
-        title_text = data.title if data else page_id.upper()
-        title_color = CARD_COLORS.get(page_id, C_TEXT_WHITE) if is_enabled else C_TEXT_DIM
-        self.canvas.create_text(
-            x1 + ui_scale.s(12),
-            y1 + ui_scale.s(16),
-            text=title_text,
-            font=ui_scale.f_card_title,
-            fill=title_color,
-            anchor="w",
-        )
-
-        # Status Tag / Badge
-        tag_w = ui_scale.s(72)
-        tag_h = ui_scale.s(16)
-        if not is_enabled:
-            self.canvas.create_rectangle(x2 - tag_w - ui_scale.s(8), y1 + ui_scale.s(8), x2 - ui_scale.s(8), y1 + ui_scale.s(8) + tag_h, fill="#121620", outline="#1F2633")
-            self.canvas.create_text(x2 - tag_w // 2 - ui_scale.s(8), y1 + ui_scale.s(8) + tag_h // 2, text="DISABLED", font=ui_scale.f_badge, fill=C_TEXT_DIM, anchor="center")
-        elif is_active:
-            tag_w = ui_scale.s(82)
-            self.canvas.create_rectangle(x2 - tag_w - ui_scale.s(8), y1 + ui_scale.s(8), x2 - ui_scale.s(8), y1 + ui_scale.s(8) + tag_h, fill=C_ACTIVE_TAG_BG, outline=C_ACTIVE_CYAN)
-            self.canvas.create_text(x2 - tag_w // 2 - ui_scale.s(8), y1 + ui_scale.s(8) + tag_h // 2, text="ON MINITOO", font=ui_scale.f_badge, fill=C_ACTIVE_CYAN, anchor="center")
-        elif data:
-            badge_t = data.badge[:12]
-            b_color = C_GREEN if data.badge_color == "green" else (
-                C_AMBER if data.badge_color == "amber" else (
-                    C_RED if data.badge_color == "red" else C_TEXT_MUTED
-                )
+            self.canvas.create_rectangle(cx1, cy1, cx2, cy2, fill=fill, outline=outline, width=1)
+            self.canvas.create_text(
+                cx1 + ui_scale.s(12), cy1 + ui_scale.s(16),
+                text=label, font=ui_scale.f_meta, fill=P["text_secondary"], anchor="w",
             )
-            self.canvas.create_rectangle(x2 - tag_w - ui_scale.s(8), y1 + ui_scale.s(8), x2 - ui_scale.s(8), y1 + ui_scale.s(8) + tag_h, fill="#131926", outline="#202A3C")
-            self.canvas.create_text(x2 - tag_w // 2 - ui_scale.s(8), y1 + ui_scale.s(8) + tag_h // 2, text=badge_t, font=ui_scale.f_badge, fill=b_color, anchor="center")
+            self.canvas.create_text(
+                cx2 - ui_scale.s(12), cy1 + ui_scale.s(16),
+                text=right_t[:12], font=ui_scale.f_mono_meta, fill=right_c, anchor="e",
+            )
 
-        if not data:
-            self.canvas.create_text((x1 + x2) // 2, (y1 + y2) // 2, text="COLLECTING...", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="center")
-            return
+            # Primary mono numeral + optional quiet unit
+            val_item = self.canvas.create_text(
+                cx1 + ui_scale.s(12), cy1 + ui_scale.s(43),
+                text=main_val, font=ui_scale.f_primary_metric, fill=P["text_bright"], anchor="w",
+            )
+            if unit:
+                vb = self.canvas.bbox(val_item)
+                ux = (vb[2] + ui_scale.s(5)) if vb else (cx1 + ui_scale.s(72))
+                self.canvas.create_text(
+                    ux, cy1 + ui_scale.s(46),
+                    text=unit, font=ui_scale.f_meta, fill=P["text_muted"], anchor="w",
+                )
 
-        if page_id in ("codex", "gemini", "claude"):
-            self._draw_ai_quota_card(data, x1, y1, x2, y2, is_enabled)
-        elif page_id in ("btc", "eth", "sol", "doge", "pepe"):
-            self._draw_crypto_asset_card(data, x1, y1, x2, y2, is_enabled)
-        elif page_id == "crypto":
-            self._draw_crypto_overview_card(data, x1, y1, x2, y2, is_enabled)
-        elif page_id == "local_pc":
-            self._draw_local_pc_card(data, x1, y1, x2, y2, is_enabled)
-        elif page_id == "dgx_spark":
-            self._draw_dgx_card(data, x1, y1, x2, y2, is_enabled)
-        elif page_id == "ai_activity":
-            self._draw_activity_card(data, x1, y1, x2, y2, is_enabled)
-        elif page_id == "services":
-            self._draw_services_card(data, x1, y1, x2, y2, is_enabled)
-        elif page_id == "coding":
-            self._draw_coding_card(data, x1, y1, x2, y2, is_enabled)
+            self.canvas.create_text(
+                cx1 + ui_scale.s(12), cy2 - ui_scale.s(14),
+                text=sub_txt[:28], font=ui_scale.f_mono_meta, fill=P["text_muted"], anchor="w",
+            )
 
-    # --------------------------------------------------------------------------
-    # CARD TYPE RENDERERS
-    # --------------------------------------------------------------------------
-    def _draw_ai_quota_card(self, page: PageData, x1: int, y1: int, x2: int, y2: int, is_enabled: bool = True):
-        card_w = x2 - x1
-        pm = page.primary_metric
-        sm = page.secondary_metric
+            self.card_bounds[pid] = (cx1, cy1, cx2, cy2)
+            self._register_click(key, (cx1, cy1, cx2, cy2), lambda p=pid: self._send_page_to_minitoo(p))
 
-        p_label = pm.label if pm else "5H LIMIT"
-        p_pct = pm.remaining_pct if (pm and pm.remaining_pct is not None) else (pm.pct if pm else None)
-        if p_pct is not None:
-            p_val = f"{int(p_pct)}% LEFT"
-            p_color = C_GREEN if p_pct >= 30 else (C_AMBER if p_pct >= 15 else C_RED)
-        elif pm and pm.value and pm.value != "N/A":
-            p_val = pm.value
-            p_color = C_GREEN
+        rows = (len(kpis) + cols - 1) // cols
+        return y_start + rows * card_h + (rows - 1) * gap
+
+    def _draw_watchlist_panel(self, x1: int, y1: int, avail_w: int, max_rows: int = 5, fixed_tab: Optional[str] = None) -> int:
+        tab = fixed_tab or self.watch_tab
+        x2 = x1 + avail_w
+        hdr_h = ui_scale.s(36)
+        row_h = ui_scale.s(38)
+
+        # Gather rows for selected tab
+        rows_data: List[Dict[str, Any]] = []
+        footer_note = ""
+
+        if tab == "crypto":
+            coin_names = {
+                "btc": ("BTC", "Bitcoin"),
+                "eth": ("ETH", "Ethereum"),
+                "sol": ("SOL", "Solana"),
+                "doge": ("DOGE", "Dogecoin"),
+                "pepe": ("PEPE", "Pepe"),
+            }
+            for cid in ("btc", "eth", "sol", "doge", "pepe"):
+                pd = self.state.get_page(cid)
+                sym, full = coin_names[cid]
+                if pd:
+                    price = pd.primary_metric.value if pd.primary_metric else "—"
+                    chg = pd.sparkline_change or ""
+                    up = not chg.startswith("-")
+                    hi, lo = pd.sparkline_high or "", pd.sparkline_low or ""
+                    extra = f"{lo} – {hi}" if (hi and lo) else "Spot 24h"
+                    pts = pd.sparkline_data or []
+                else:
+                    price, chg, up, extra, pts = "Syncing…", "", True, "CoinGecko", []
+                rows_data.append({
+                    "pid": cid, "sym": sym, "name": full, "pts": pts,
+                    "price": price, "chg": chg, "up": up, "extra": extra,
+                })
+        elif tab == "stocks":
+            mode = getattr(self.config, "stock_mode", "market_cap")
+            pid = "stocks_volatile" if mode == "volatile" else "stocks_market_cap"
+            pd = self.state.get_page(pid)
+            quotes = (pd.stocks_data or [])[:max_rows] if pd else []
+            for q in quotes:
+                pts = q.sparkline or []
+                if not pts:
+                    from market_provider import synthesize_sparkline
+                    pts = synthesize_sparkline(q.price, q.change_pct)
+                m_st = (q.market_state or "CLOSED").upper()
+                st_lbl = "Open" if ("REG" in m_st or "OPEN" in m_st) else ("Post" if "POST" in m_st else ("Pre" if "PRE" in m_st else "Closed"))
+                extra = f"Vol {q.volatility_pct:.1f}% · {st_lbl}" if mode == "volatile" else f"Cap {q.formatted_market_cap} · {st_lbl}"
+                rows_data.append({
+                    "pid": pid,
+                    "sym": q.symbol,
+                    "name": (q.name or q.symbol)[:24],
+                    "pts": pts,
+                    "price": f"${q.price:,.2f}",
+                    "chg": f"{q.change_pct:+.2f}%" if abs(q.change_pct) < 10 else f"{q.change_pct:+.1f}%",
+                    "up": q.change_pct >= 0,
+                    "extra": extra,
+                })
+            if not rows_data:
+                rows_data.append({"pid": pid, "sym": "…", "name": "Syncing US equities…", "pts": [], "price": "—", "chg": "", "up": True, "extra": "Yahoo Finance"})
         else:
-            p_val = "N/A"
-            p_color = C_TEXT_DIM
+            pd = self.state.get_page("signals")
+            sigs = (pd.signals_data or [])[:max_rows] if pd else []
+            for s in sigs:
+                prob = int(round(s.yes_probability * 100))
+                rows_data.append({
+                    "pid": "signals",
+                    "sym": f"{prob}%",
+                    "name": s.question[:48] + ("…" if len(s.question) > 48 else ""),
+                    "pts": [],
+                    "price": f"Vol {s.formatted_volume}",
+                    "chg": f"{s.change_24h_pts:+.1f} pts",
+                    "up": s.change_24h_pts >= 0,
+                    "extra": s.category.title(),
+                })
+            if not rows_data:
+                rows_data.append({"pid": "signals", "sym": "…", "name": "Syncing Polymarket odds…", "pts": [], "price": "—", "chg": "", "up": True, "extra": "Polymarket"})
+            footer_note = "Market-implied probabilities (read-only) · Not asserted news fact · polymarket.com"
 
-        if not is_enabled:
-            p_color = C_TEXT_DIM
+        foot_h = ui_scale.s(26) if footer_note else 0
+        total_h = hdr_h + len(rows_data) * row_h + foot_h
+        y2 = y1 + total_h
 
-        # Primary Metric: visually dominant 18pt bold
-        self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(38), text=p_label, font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-        self.canvas.create_text(x2 - ui_scale.s(12), y1 + ui_scale.s(38), text=p_val, font=ui_scale.f_primary_metric, fill=p_color, anchor="e")
-        self._draw_segmented_bar(x1 + ui_scale.s(12), y1 + ui_scale.s(50), card_w - ui_scale.s(24), ui_scale.s(6), p_pct if is_enabled else None, p_color, num_blocks=12)
+        # Panel frame + header
+        self.canvas.create_rectangle(x1, y1, x2, y2, fill=P["bg_panel"], outline=P["border"], width=1)
+        self.canvas.create_rectangle(x1 + 1, y1 + 1, x2 - 1, y1 + hdr_h, fill=P["bg_panel_hdr"], outline="")
+        self.canvas.create_line(x1, y1 + hdr_h, x2, y1 + hdr_h, fill=P["border"], width=1)
 
-        p_reset = pm.reset or "RESET N/A"
-        self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(65), text=p_reset, font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
+        title_str = {
+            "crypto": "Crypto Spot (24h)" if fixed_tab else "Markets Watchlist",
+            "stocks": "US Equities" if fixed_tab else "Markets Watchlist",
+            "signals": "Polymarket Signals" if fixed_tab else "Markets Watchlist",
+        }[tab]
+        t_item = self.canvas.create_text(
+            x1 + ui_scale.s(14), y1 + hdr_h // 2,
+            text=title_str, font=ui_scale.f_section_title, fill=P["text_primary"], anchor="w",
+        )
+        tb = self.canvas.bbox(t_item)
+        tx = (tb[2] + ui_scale.s(14)) if tb else (x1 + ui_scale.s(150))
 
-        s_label = sm.label if sm else "WEEK LIMIT"
-        s_pct = sm.remaining_pct if (sm and sm.remaining_pct is not None) else (sm.pct if sm else None)
-        if s_pct is not None:
-            s_val = f"{int(s_pct)}% LEFT"
-            s_color = C_GREEN if s_pct >= 30 else (C_AMBER if s_pct >= 15 else C_RED)
-        elif sm and sm.value and sm.value != "N/A":
-            s_val = sm.value
-            s_color = C_GREEN
+        # Tab pills (Overview unified watchlist)
+        if not fixed_tab:
+            tabs = [("crypto", "Crypto (5)"), ("stocks", "US Equities (10)"), ("signals", "Polymarket")]
+            for tk_id, tk_lbl in tabs:
+                active = (self.watch_tab == tk_id)
+                tw = ui_scale.s(len(tk_lbl) * 6 + 18)
+                ty1 = y1 + ui_scale.s(7)
+                ty2 = y1 + hdr_h - ui_scale.s(7)
+                fill_t = P["accent_bg"] if active else (P["bg_hover"] if self.hovered_key == f"wtab_{tk_id}" else "")
+                fg_t = P["accent_soft"] if active else P["text_secondary"]
+                if fill_t:
+                    self.canvas.create_rectangle(tx, ty1, tx + tw, ty2, fill=fill_t, outline="")
+                self.canvas.create_text(tx + tw // 2, (ty1 + ty2) // 2, text=tk_lbl, font=ui_scale.f_meta, fill=fg_t, anchor="center")
+                self._register_click(f"wtab_{tk_id}", (tx, ty1, tx + tw, ty2), lambda k=tk_id: self._set_watch_tab(k))
+                tx += tw + ui_scale.s(4)
+
+        # Market Cap / Volatile sub-toggle whenever stocks are shown
+        if tab == "stocks":
+            mode = getattr(self.config, "stock_mode", "market_cap")
+            for mk, ml in (("market_cap", "Cap"), ("volatile", "Volatile")):
+                act = (mode == mk)
+                mw = ui_scale.s(len(ml) * 6 + 16)
+                ty1 = y1 + ui_scale.s(7)
+                ty2 = y1 + hdr_h - ui_scale.s(7)
+                self.canvas.create_rectangle(
+                    tx, ty1, tx + mw, ty2,
+                    fill=P["accent_bg"] if act else P["bg_btn"],
+                    outline=P["accent"] if act else P["border"],
+                )
+                self.canvas.create_text(
+                    tx + mw // 2, (ty1 + ty2) // 2,
+                    text=ml, font=ui_scale.f_meta,
+                    fill=P["accent_soft"] if act else P["text_secondary"], anchor="center",
+                )
+                self.stock_mode_bounds[mk] = (tx, ty1, tx + mw, ty2)
+                self._register_click(f"smode_{mk}", (tx, ty1, tx + mw, ty2), lambda m=mk: self._set_stock_mode(m))
+                tx += mw + ui_scale.s(4)
+
+        if avail_w >= ui_scale.s(560):
+            self.canvas.create_text(
+                x2 - ui_scale.s(14), y1 + hdr_h // 2,
+                text="Click row to send to MiniToo",
+                font=ui_scale.f_meta, fill=P["text_muted"], anchor="e",
+            )
+
+        # Watchlist rows
+        ry = y1 + hdr_h
+        show_extra = avail_w >= ui_scale.s(640)
+        show_spark = (tab != "signals") and avail_w >= ui_scale.s(480)
+
+        for idx, r in enumerate(rows_data):
+            rkey = f"wrow_{tab}_{idx}_{r['pid']}"
+            is_act = (r["pid"] == self.state.minitoo_active_page and tab == "crypto")
+            is_hov = (self.hovered_key == rkey)
+            if is_act:
+                self.canvas.create_rectangle(x1 + 1, ry, x2 - 1, ry + row_h, fill=P["bg_active"], outline="")
+            elif is_hov:
+                self.canvas.create_rectangle(x1 + 1, ry, x2 - 1, ry + row_h, fill=P["bg_hover"], outline="")
+
+            if idx > 0:
+                self.canvas.create_line(x1 + 1, ry, x2 - 1, ry, fill=P["border_subtle"], width=1)
+
+            mid_y = ry + row_h // 2
+            sym_c = P["accent_soft"] if tab == "signals" else P["text_bright"]
+            self.canvas.create_text(x1 + ui_scale.s(14), mid_y, text=r["sym"], font=ui_scale.f_secondary_metric, fill=sym_c, anchor="w")
+
+            name_x = x1 + ui_scale.s(74)
+            # Compute right-aligned columns cleanly so text never collides
+            extra_w = ui_scale.s(154) if show_extra else 0
+            chg_w = ui_scale.s(76)
+            price_w = ui_scale.s(98)
+            spark_w = ui_scale.s(84) if show_spark else 0
+
+            right_cursor = x2 - ui_scale.s(14)
+            if show_extra:
+                self.canvas.create_text(right_cursor, mid_y, text=r["extra"][:20], font=ui_scale.f_mono_meta, fill=P["text_muted"], anchor="e")
+                right_cursor -= extra_w
+
+            chg_c = P["green_text"] if r["up"] else P["red_text"]
+            self.canvas.create_text(right_cursor, mid_y, text=r["chg"], font=ui_scale.mono(9, "bold"), fill=chg_c, anchor="e")
+            right_cursor -= chg_w
+
+            self.canvas.create_text(right_cursor, mid_y, text=r["price"], font=ui_scale.mono(9, "bold"), fill=P["text_primary"], anchor="e")
+            right_cursor -= price_w
+
+            if show_spark:
+                sx2 = right_cursor - ui_scale.s(10)
+                sx1 = sx2 - spark_w
+                self._draw_sparkline(sx1, ry + ui_scale.s(9), sx2, ry + row_h - ui_scale.s(9), r["pts"], P["green"] if r["up"] else P["red"])
+                name_max_x = sx1 - ui_scale.s(12)
+            else:
+                name_max_x = right_cursor - ui_scale.s(12)
+
+            max_chars = max(10, int((name_max_x - name_x) / max(5, ui_scale.s(6))))
+            nm = r["name"]
+            if len(nm) > max_chars:
+                nm = nm[: max_chars - 1] + "…"
+            self.canvas.create_text(name_x, mid_y, text=nm, font=ui_scale.f_body, fill=P["text_secondary"], anchor="w")
+
+            self._register_click(rkey, (x1, ry, x2, ry + row_h), lambda p=r["pid"]: self._send_page_to_minitoo(p))
+            ry += row_h
+
+        if footer_note:
+            self.canvas.create_line(x1 + 1, ry, x2 - 1, ry, fill=P["border_subtle"], width=1)
+            self.canvas.create_text(
+                x1 + ui_scale.s(14), ry + foot_h // 2,
+                text=footer_note, font=ui_scale.f_meta, fill=P["text_muted"], anchor="w",
+            )
+
+        return y2
+
+    def _set_watch_tab(self, tab: str):
+        self.watch_tab = tab
+        self._render_gui(force=True)
+
+    def _set_stock_mode(self, mode: str):
+        self.config.stock_mode = mode
+        self.config.save()
+        self._render_gui(force=True)
+
+    def _draw_ai_summary_panel(self, x1: int, y1: int, w: int) -> int:
+        x2 = x1 + w
+        row_h = ui_scale.s(54)
+        hdr_h = ui_scale.s(34)
+        y2 = y1 + hdr_h + 3 * row_h
+
+        body_y = self._draw_panel_box(x1, y1, x2, y2, "AI Providers & Quotas", "Remaining %")
+
+        providers_spec = [
+            ("codex", "OpenAI Codex", P["green"]),
+            ("gemini", "Google Gemini", P["accent"]),
+            ("claude", "Anthropic Claude", P["text_muted"]),
+        ]
+
+        ry = body_y
+        for idx, (pid, name, bar_col) in enumerate(providers_spec):
+            pd = self.state.get_page(pid)
+            rkey = f"ai_row_{pid}"
+            is_act = (self.state.minitoo_active_page == pid)
+            is_hov = (self.hovered_key == rkey)
+            if is_act:
+                self.canvas.create_rectangle(x1 + 1, ry, x2 - 1, ry + row_h, fill=P["bg_active"], outline="")
+            elif is_hov:
+                self.canvas.create_rectangle(x1 + 1, ry, x2 - 1, ry + row_h, fill=P["bg_hover"], outline="")
+            if idx > 0:
+                self.canvas.create_line(x1 + 1, ry, x2 - 1, ry, fill=P["border_subtle"], width=1)
+
+            self.canvas.create_text(x1 + ui_scale.s(14), ry + ui_scale.s(18), text=name, font=ui_scale.f_body_bold, fill=P["text_primary"], anchor="w")
+
+            if pid == "claude":
+                acc = pd.extra_metrics[0].value if (pd and pd.extra_metrics) else "Not configured"
+                plan = pd.extra_metrics[1].value if (pd and pd.extra_metrics and len(pd.extra_metrics) > 1) else "Claude"
+                sub = f"{plan} · {acc}"
+                self.canvas.create_text(x1 + ui_scale.s(14), ry + ui_scale.s(36), text=sub[:30], font=ui_scale.f_meta, fill=P["text_muted"], anchor="w")
+                if w >= ui_scale.s(330):
+                    auth_ok = acc != "Not configured" and acc != "Not Configured"
+                    self._draw_pill_badge(
+                        x2 - ui_scale.s(88), ry + row_h // 2,
+                        "Auth OK" if auth_ok else "Unset",
+                        P["text_secondary"], P["bg_btn"], P["border"],
+                    )
+                self.canvas.create_text(x2 - ui_scale.s(14), ry + row_h // 2, text="Quota N/A", font=ui_scale.f_mono_meta, fill=P["text_muted"], anchor="e")
+            else:
+                pm = pd.primary_metric if pd else None
+                sm = pd.secondary_metric if pd else None
+                p_pct = pm.remaining_pct if (pm and pm.remaining_pct is not None) else (pm.pct if pm else None)
+                s_pct = sm.remaining_pct if (sm and sm.remaining_pct is not None) else (sm.pct if sm else None)
+                reset_s = (pm.reset or "").replace("RESET", "").strip() if pm else ""
+                sub = f"Resets {reset_s}" if (reset_s and reset_s != "N/A") else (pd.source_info[:26] if (pd and pd.source_info) else "Syncing…")
+                self.canvas.create_text(x1 + ui_scale.s(14), ry + ui_scale.s(36), text=sub[:28], font=ui_scale.f_meta, fill=P["text_muted"], anchor="w")
+
+                # Slim middle progress bar
+                if w >= ui_scale.s(320):
+                    bar_w = ui_scale.s(88)
+                    bar_x = x2 - ui_scale.s(82) - bar_w
+                    fill_c = P["red"] if (p_pct is not None and p_pct < 15) else (P["amber"] if (p_pct is not None and p_pct < 30) else bar_col)
+                    self._draw_progress_bar(bar_x, ry + row_h // 2 - ui_scale.s(3), bar_w, ui_scale.s(6), p_pct, fill_c)
+
+                p_txt = f"{int(p_pct)}%" if p_pct is not None else "N/A"
+                p_col = P["green_text"] if (p_pct is not None and p_pct >= 30) else (P["amber_text"] if (p_pct is not None and p_pct >= 15) else (P["red_text"] if p_pct is not None else P["text_muted"]))
+                s_lbl = "Fl" if pid == "gemini" else "Wk"
+                s_txt = f"{s_lbl} {int(s_pct)}%" if s_pct is not None else "—"
+                self.canvas.create_text(x2 - ui_scale.s(14), ry + ui_scale.s(18), text=p_txt, font=ui_scale.f_secondary_metric, fill=p_col, anchor="e")
+                self.canvas.create_text(x2 - ui_scale.s(14), ry + ui_scale.s(36), text=s_txt, font=ui_scale.f_mono_meta, fill=P["text_muted"], anchor="e")
+
+            self._register_click(rkey, (x1, ry, x2, ry + row_h), lambda p=pid: self._send_page_to_minitoo(p))
+            ry += row_h
+
+        return y2
+
+    def _draw_workstation_summary_panel(self, x1: int, y1: int, w: int) -> int:
+        x2 = x1 + w
+        pc_pd = self.state.get_page("local_pc")
+        cod_pd = self.state.get_page("coding")
+        act_pd = self.state.get_page("ai_activity")
+        dgx_pd = self.state.get_page("dgx_spark")
+        dgx_configured = bool((self.config.dgx_host or "").strip())
+
+        repo = cod_pd.primary_metric.value if (cod_pd and cod_pd.primary_metric) else "Workspace"
+        branch = cod_pd.secondary_metric.value if (cod_pd and cod_pd.secondary_metric) else "—"
+        git_hdr = f"{repo[:16]} · {branch[:10]}"
+
+        pc_pm = pc_pd.primary_metric if pc_pd else None
+        pc_sm = pc_pd.secondary_metric if pc_pd else None
+        pc_em = (pc_pd.extra_metrics[0] if (pc_pd and pc_pd.extra_metrics) else None)
+        gpu_n = (pc_pd.footer_left if (pc_pd and pc_pd.footer_left) else "GPU")[:14]
+        temp_s = (pc_pm.reset or "").replace("TEMP", "").strip() if pc_pm else ""
+
+        rows: List[Tuple[str, str, str, str]] = [
+            ("local_pc", "GPU / Temp", f"{gpu_n} · {pc_pm.value if pc_pm else '—'}" + (f" · {temp_s}" if temp_s else ""), P["text_primary"]),
+            ("local_pc", "CPU / RAM", f"CPU {pc_em.value if pc_em else '—'} · RAM {pc_sm.value if pc_sm else '—'}", P["text_primary"]),
+        ]
+
+        # Local AI agents (top 2–3)
+        agents = (act_pd.items_list or [])[:2] if act_pd else []
+        if agents:
+            for ag in agents:
+                wk = ag.get("working", False)
+                el = ag.get("elapsed", "")
+                st_txt = f"Working ({el.lower()})" if (wk and el) else ("Working" if wk else "Idle")
+                rows.append(("ai_activity", ag.get("name", "Agent"), st_txt, P["green_text"] if wk else P["text_muted"]))
         else:
-            s_val = "N/A"
-            s_color = C_TEXT_DIM
+            rows.append(("ai_activity", "AI Agents", "Idle", P["text_muted"]))
 
-        if not is_enabled:
-            s_color = C_TEXT_DIM
-
-        self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(82), text=s_label, font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-        self.canvas.create_text(x2 - ui_scale.s(12), y1 + ui_scale.s(82), text=s_val, font=ui_scale.f_secondary_metric, fill=s_color, anchor="e")
-        self._draw_segmented_bar(x1 + ui_scale.s(12), y1 + ui_scale.s(94), card_w - ui_scale.s(24), ui_scale.s(5), s_pct if is_enabled else None, s_color, num_blocks=12)
-
-        s_reset = sm.reset or "RESET N/A"
-        self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(109), text=s_reset, font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-
-        if page.page_id == "claude" and page.extra_metrics:
-            acc_metric = page.extra_metrics[0].value if len(page.extra_metrics) > 0 else ""
-            footer_t = f"{acc_metric[:20]} · {page.footer_right}"
+        # Show Remote GPU ONLY when configured (hide unconfigured integrations on Overview)
+        if dgx_configured:
+            if dgx_pd and not dgx_pd.is_offline and dgx_pd.primary_metric:
+                rows.append(("dgx_spark", f"Remote ({self.config.dgx_host})", f"GPU {dgx_pd.primary_metric.value}", P["green_text"]))
+            else:
+                rows.append(("dgx_spark", f"Remote ({self.config.dgx_host})", "Offline", P["amber_text"]))
         else:
-            footer_t = page.footer_right or page.title
-        self.canvas.create_text(x1 + ui_scale.s(12), y2 - ui_scale.s(12), text=footer_t[:30], font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
+            git_st = cod_pd.secondary_metric.reset if (cod_pd and cod_pd.secondary_metric and cod_pd.secondary_metric.reset) else "Clean"
+            rows.append(("coding", "Git status", git_st, P["green_text"] if "CLEAN" in git_st.upper() else P["amber_text"]))
 
-    def _draw_crypto_asset_card(self, page: PageData, x1: int, y1: int, x2: int, y2: int, is_enabled: bool = True):
-        price_str = page.primary_metric.value if page.primary_metric else "N/A"
-        change_str = page.sparkline_change or ""
+        row_h = ui_scale.s(32)
+        hdr_h = ui_scale.s(34)
+        y2 = y1 + hdr_h + len(rows) * row_h
 
-        gold_c = CARD_COLORS.get(page.page_id, C_GOLD) if is_enabled else C_TEXT_DIM
-        # Primary Metric: visually dominant 18pt bold Consolas
-        self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(40), text=price_str, font=ui_scale.f_primary_metric, fill=gold_c, anchor="w")
+        body_y = self._draw_panel_box(x1, y1, x2, y2, "Workstation & Agents", git_hdr, P["green_text"])
 
-        chg_c = (C_GREEN if not change_str.startswith("-") else C_RED) if is_enabled else C_TEXT_DIM
-        self.canvas.create_text(x2 - ui_scale.s(12), y1 + ui_scale.s(40), text=change_str, font=ui_scale.f_secondary_metric, fill=chg_c, anchor="e")
+        ry = body_y
+        for idx, (pid, lbl, val, val_col) in enumerate(rows):
+            rkey = f"ws_row_{idx}_{pid}"
+            if self.hovered_key == rkey:
+                self.canvas.create_rectangle(x1 + 1, ry, x2 - 1, ry + row_h, fill=P["bg_hover"], outline="")
+            if idx > 0:
+                self.canvas.create_line(x1 + 1, ry, x2 - 1, ry, fill=P["border_subtle"], width=1)
+            mid_y = ry + row_h // 2
+            self.canvas.create_text(x1 + ui_scale.s(14), mid_y, text=lbl, font=ui_scale.f_body, fill=P["text_secondary"], anchor="w")
+            self.canvas.create_text(x2 - ui_scale.s(14), mid_y, text=val[:28], font=ui_scale.f_mono_body, fill=val_col, anchor="e")
+            self._register_click(rkey, (x1, ry, x2, ry + row_h), lambda p=pid: self._send_page_to_minitoo(p))
+            ry += row_h
 
-        spark_data = page.sparkline_data or []
-        if spark_data and len(spark_data) >= 2:
-            sp_x1 = x1 + ui_scale.s(12)
-            sp_y1 = y1 + ui_scale.s(56)
-            sp_x2 = x2 - ui_scale.s(12)
-            sp_y2 = y2 - ui_scale.s(28)
+        return y2
 
-            mn = min(spark_data)
-            mx = max(spark_data)
-            span = (mx - mn) if mx != mn else 1.0
+    # ==========================================================================
+    # VIEW 2: DEDICATED AI USAGE PAGE
+    # ==========================================================================
+    def _draw_ai_page_canvas(self, cur_w: int) -> int:
+        pad = ui_scale.s(14)
+        gap = ui_scale.s(12)
+        avail_w = max(ui_scale.s(360), cur_w - 2 * pad)
+        y = pad
 
-            pts = []
-            for i, val in enumerate(spark_data):
-                px = sp_x1 + i * ((sp_x2 - sp_x1) / (len(spark_data) - 1))
-                py = sp_y2 - ((val - mn) / span) * (sp_y2 - sp_y1)
-                pts.append((px, py))
+        cols = 3 if avail_w >= ui_scale.s(760) else (2 if avail_w >= ui_scale.s(500) else 1)
+        card_w = (avail_w - (cols - 1) * gap) // cols
+        card_h = ui_scale.s(210)
 
-            line_c = gold_c if is_enabled else "#253042"
-            for i in range(len(pts) - 1):
-                self.canvas.create_line(pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1], fill=line_c, width=2)
-            self.canvas.create_oval(pts[-1][0] - 2, pts[-1][1] - 2, pts[-1][0] + 2, pts[-1][1] + 2, fill=line_c, outline="")
+        ai_specs = [
+            ("codex", "OpenAI Codex", P["green"]),
+            ("gemini", "Google Gemini", P["accent"]),
+            ("claude", "Anthropic Claude", P["text_muted"]),
+        ]
 
-        hi = page.sparkline_high or ""
-        lo = page.sparkline_low or ""
-        self.canvas.create_text(x1 + ui_scale.s(12), y2 - ui_scale.s(12), text=f"24H H {hi}  L {lo}", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-        self.canvas.create_text(x2 - ui_scale.s(12), y2 - ui_scale.s(12), text="SPOT", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="e")
-
-    def _draw_crypto_overview_card(self, page: PageData, x1: int, y1: int, x2: int, y2: int, is_enabled: bool = True):
-        assets = page.crypto_assets or []
-        row_h = ui_scale.s(20)
-        for idx, a in enumerate(assets[:5]):
-            iy = y1 + ui_scale.s(34) + idx * row_h
-            self.canvas.create_text(x1 + ui_scale.s(12), iy, text=f"{a.icon_char} {a.symbol}", font=ui_scale.f_secondary_metric, fill=C_TEXT_WHITE if is_enabled else C_TEXT_DIM, anchor="w")
-            self.canvas.create_text(x1 + ui_scale.s(85), iy, text=a.formatted_compact_price, font=ui_scale.f_body, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-            chg_c = (C_GREEN if a.change_24h_pct >= 0 else C_RED) if is_enabled else C_TEXT_DIM
-            self.canvas.create_text(x2 - ui_scale.s(12), iy, text=f"{a.change_24h_pct:+.1f}%", font=ui_scale.f_secondary_metric, fill=chg_c, anchor="e")
-
-        self.canvas.create_text(x1 + ui_scale.s(12), y2 - ui_scale.s(12), text="5 CRYPTO ASSETS (SPOT)", font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-
-    def _draw_stock_card(
-        self,
-        quote: StockQuote,
-        x1: int,
-        y1: int,
-        x2: int,
-        y2: int,
-        is_active: bool = False,
-        is_hover: bool = False,
-        is_enabled: bool = True,
-        mode: str = "market_cap",
-    ):
-        border_color = C_ACTIVE_CYAN if is_active else (C_CARD_HOVER if is_hover else C_CARD_BORDER)
-        bg_color = "#121A2B" if is_active else C_CARD_BG
-        self.canvas.create_rectangle(x1, y1, x2, y2, fill=bg_color, outline=border_color, width=2 if (is_active or is_hover) else 1)
-
-        # 1. Header: Symbol (top left) and Day Change % (top right)
-        sym_col = C_ACTIVE_CYAN if is_enabled else C_TEXT_DIM
-        self.canvas.create_text(x1 + ui_scale.s(14), y1 + ui_scale.s(16), text=quote.symbol, font=ui_scale.f_card_title, fill=sym_col, anchor="w")
-
-        chg_pct = quote.change_pct
-        chg_col = (C_GREEN if chg_pct >= 0 else C_RED) if is_enabled else C_TEXT_DIM
-        chg_str = f"{chg_pct:+.2f}%" if abs(chg_pct) < 10 else f"{chg_pct:+.1f}%"
-        self.canvas.create_text(x2 - ui_scale.s(14), y1 + ui_scale.s(16), text=chg_str, font=ui_scale.f_secondary_metric, fill=chg_col, anchor="e")
-
-        # 2. Company Name (subtle under symbol)
-        comp_name = quote.name or quote.symbol
-        if len(comp_name) > 22:
-            comp_name = comp_name[:20] + "…"
-        self.canvas.create_text(x1 + ui_scale.s(14), y1 + ui_scale.s(32), text=comp_name, font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-
-        # 3. Price & Market State
-        price_str = f"${quote.price:,.2f}"
-        self.canvas.create_text(x1 + ui_scale.s(14), y1 + ui_scale.s(52), text=price_str, font=ui_scale.f_primary_metric, fill=C_TEXT_WHITE if is_enabled else C_TEXT_DIM, anchor="w")
-
-        m_state = (quote.market_state or "REG").upper()
-        if "REG" in m_state or "OPEN" in m_state:
-            s_badge_col = C_GREEN
-            s_badge_text = "REG"
-        elif "POST" in m_state or "AFTER" in m_state:
-            s_badge_col = C_AMBER
-            s_badge_text = "POST"
-        elif "PRE" in m_state:
-            s_badge_col = C_AMBER
-            s_badge_text = "PRE"
-        else:
-            s_badge_col = C_TEXT_MUTED
-            s_badge_text = "CLOSED"
-        self.canvas.create_text(x2 - ui_scale.s(14), y1 + ui_scale.s(52), text=s_badge_text, font=ui_scale.f_badge, fill=s_badge_col if is_enabled else C_TEXT_DIM, anchor="e")
-
-        # 4. Intraday / 1D Sparkline
-        spark_data = quote.sparkline or []
-        if not spark_data:
-            from market_provider import synthesize_sparkline
-            spark_data = synthesize_sparkline(quote.price, quote.change_pct)
-
-        if spark_data and len(spark_data) >= 2:
-            sp_x1 = x1 + ui_scale.s(14)
-            sp_y1 = y1 + ui_scale.s(68)
-            sp_x2 = x2 - ui_scale.s(14)
-            sp_y2 = y2 - ui_scale.s(26)
-
-            mn = min(spark_data)
-            mx = max(spark_data)
-            span = (mx - mn) if mx != mn else 1.0
-
-            pts = []
-            n_pts = len(spark_data)
-            for i, val in enumerate(spark_data):
-                px = sp_x1 + i * ((sp_x2 - sp_x1) / (n_pts - 1))
-                py = sp_y2 - ((val - mn) / span) * (sp_y2 - sp_y1)
-                pts.append((px, py))
-
-            line_col = (C_GREEN if chg_pct >= 0 else C_RED) if is_enabled else "#253042"
-            for i in range(len(pts) - 1):
-                self.canvas.create_line(pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1], fill=line_col, width=2)
-            self.canvas.create_oval(pts[-1][0] - 2, pts[-1][1] - 2, pts[-1][0] + 2, pts[-1][1] + 2, fill=line_col, outline="")
-
-        # 5. Footer: Market Cap / Volatility (left) and Source / Time (right)
-        if mode == "volatile":
-            left_footer = f"VOL {quote.volatility_pct:.1f}%"
-            left_col = C_ACTIVE_CYAN if is_enabled else C_TEXT_DIM
-        else:
-            left_footer = f"MARKET CAP  {quote.formatted_market_cap}"
-            left_col = C_AMBER if is_enabled else C_TEXT_DIM
-
-        self.canvas.create_text(x1 + ui_scale.s(14), y2 - ui_scale.s(12), text=left_footer, font=ui_scale.f_meta, fill=left_col, anchor="w")
-
-        right_footer = f"{quote.source} · {quote.fetched_at[:5] if quote.fetched_at else '1D'}"
-        self.canvas.create_text(x2 - ui_scale.s(14), y2 - ui_scale.s(12), text=right_footer, font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="e")
-
-    def _draw_stocks_section(self, curr_y: int, cur_w: int) -> int:
-        margin = ui_scale.grid_margin
-        gap = ui_scale.gap
-        avail_w = cur_w - 2 * margin
-        mode = getattr(self.config, "stock_mode", "market_cap")
-
-        # Generous breathing room
-        curr_y += ui_scale.s(14)
-
-        # Section Header Text
-        title_text = "─── [ US EQUITIES ] "
-        self.canvas.create_text(
-            margin,
-            curr_y + ui_scale.s(10),
-            text=title_text,
-            font=ui_scale.f_section_title,
-            fill=C_ACTIVE_CYAN,
-            anchor="w",
-        )
-
-        # Mode Toggles: [ MARKET CAP ] [ VOLATILE ]
-        btn_w = ui_scale.s(105)
-        btn_h = ui_scale.s(22)
-        tx1 = margin + ui_scale.s(145)
-        ty1 = curr_y
-
-        mcap_active = (mode == "market_cap")
-        self.canvas.create_rectangle(
-            tx1, ty1, tx1 + btn_w, ty1 + btn_h,
-            fill="#0E3547" if mcap_active else "#101622",
-            outline=C_ACTIVE_CYAN if mcap_active else "#202E42",
-            width=1,
-        )
-        self.canvas.create_text(
-            tx1 + btn_w // 2, ty1 + btn_h // 2,
-            text="[ MARKET CAP ]",
-            font=ui_scale.f_btn,
-            fill=C_ACTIVE_CYAN if mcap_active else C_TEXT_MUTED,
-            anchor="center",
-        )
-        self.stock_mode_bounds["market_cap"] = (tx1, ty1, tx1 + btn_w, ty1 + btn_h)
-
-        tx2 = tx1 + btn_w + ui_scale.s(6)
-        vol_w = ui_scale.s(90)
-        vol_active = (mode == "volatile")
-        self.canvas.create_rectangle(
-            tx2, ty1, tx2 + vol_w, ty1 + btn_h,
-            fill="#0E3547" if vol_active else "#101622",
-            outline=C_ACTIVE_CYAN if vol_active else "#202E42",
-            width=1,
-        )
-        self.canvas.create_text(
-            tx2 + vol_w // 2, ty1 + btn_h // 2,
-            text="[ VOLATILE ]",
-            font=ui_scale.f_btn,
-            fill=C_ACTIVE_CYAN if vol_active else C_TEXT_MUTED,
-            anchor="center",
-        )
-        self.stock_mode_bounds["volatile"] = (tx2, ty1, tx2 + vol_w, ty1 + btn_h)
-
-        # Dedicated Focus button
-        fx1 = tx2 + vol_w + ui_scale.s(10)
-        fx2 = fx1 + ui_scale.s(78)
-        fy1 = curr_y
-        fy2 = curr_y + btn_h
-        self.canvas.create_rectangle(fx1, fy1, fx2, fy2, fill="#131B2A", outline="#25354F", width=1)
-        self.canvas.create_text(
-            (fx1 + fx2) // 2,
-            (fy1 + fy2) // 2,
-            text="[ 🔍 FOCUS ]",
-            font=ui_scale.f_btn,
-            fill=C_ACTIVE_CYAN,
-            anchor="center",
-        )
-        self.focus_btn_bounds[SECTION_STOCKS] = (fx1, fy1, fx2, fy2)
-
-        # Trailing divider line
-        self.canvas.create_line(
-            fx2 + ui_scale.s(10),
-            curr_y + ui_scale.s(10),
-            cur_w - margin,
-            curr_y + ui_scale.s(10),
-            fill="#161F2E",
-            width=1,
-        )
-        curr_y += ui_scale.s(28)
-
-        # Get Quotes
-        page_id = "stocks_volatile" if mode == "volatile" else "stocks_market_cap"
-        page_data = self.state.get_page(page_id)
-        quotes = page_data.stocks_data if page_data else []
-
-
-        # Responsive column calculation (5 cols at 1080p, reflow to 4/3/2/1)
-        if avail_w >= 1350:
-            num_cols = 5
-        elif avail_w >= 1050:
-            num_cols = 4
-        elif avail_w >= 750:
-            num_cols = 3
-        elif avail_w >= 500:
-            num_cols = 2
-        else:
-            num_cols = 1
-
-        card_w = (avail_w - (num_cols - 1) * gap) // num_cols
-        card_h = ui_scale.s(145)
-
-        for idx, q in enumerate(quotes[:10]):
-            col = idx % num_cols
-            row = idx // num_cols
-            cx1 = margin + col * (card_w + gap)
-            cy1 = curr_y + row * (card_h + gap)
+        for idx, (pid, title, accent_c) in enumerate(ai_specs):
+            col = idx % cols
+            row = idx // cols
+            cx1 = pad + col * (card_w + gap)
+            cy1 = y + row * (card_h + gap)
             cx2 = cx1 + card_w
             cy2 = cy1 + card_h
 
-            c_key = f"stock_{q.symbol}"
-            self.card_bounds[c_key] = (cx1, cy1, cx2, cy2)
-            is_hover = (c_key == self.hovered_card)
-            self._draw_stock_card(q, cx1, cy1, cx2, cy2, is_hover=is_hover, is_active=False, is_enabled=True, mode=mode)
+            pd = self.state.get_page(pid)
+            auth_t, auth_c = self._get_authority_meta(pd)
+            if pid == "claude":
+                auth_t, auth_c = "Diagnostics", P["text_secondary"]
+            body_y = self._draw_panel_box(cx1, cy1, cx2, cy2, title, auth_t, auth_c)
 
-        total_rows = (min(len(quotes), 10) + num_cols - 1) // num_cols
-        return curr_y + total_rows * (card_h + gap) + ui_scale.s(6)
+            if pid == "claude":
+                acc = pd.extra_metrics[0].value if (pd and pd.extra_metrics) else "Not configured"
+                plan = pd.extra_metrics[1].value if (pd and pd.extra_metrics and len(pd.extra_metrics) > 1) else "N/A"
+                auth_m = pd.extra_metrics[2].value if (pd and pd.extra_metrics and len(pd.extra_metrics) > 2) else "N/A"
+                fields = [
+                    ("Account", acc),
+                    ("Plan", plan),
+                    ("Auth", auth_m),
+                    ("Quota %", "Unavailable (no CLI API)"),
+                ]
+                fy = body_y + ui_scale.s(16)
+                for fk, fv in fields:
+                    self.canvas.create_text(cx1 + ui_scale.s(14), fy, text=fk, font=ui_scale.f_meta, fill=P["text_muted"], anchor="w")
+                    self.canvas.create_text(cx2 - ui_scale.s(14), fy, text=fv[:26], font=ui_scale.f_mono_meta, fill=P["text_primary"] if fk != "Quota %" else P["text_muted"], anchor="e")
+                    fy += ui_scale.s(24)
 
-    def _draw_signal_card(
-        self,
-        sig: PredictionMarketSignal,
-        x1: int,
-        y1: int,
-        x2: int,
-        y2: int,
-        is_hover: bool = False,
-    ):
-        border_col = "#38EF7D" if is_hover else "#1C2B22"
-        bg_col = "#101915" if is_hover else C_CARD_BG
-        self.canvas.create_rectangle(x1, y1, x2, y2, fill=bg_col, outline=border_col, width=2 if is_hover else 1)
+                # Diagnostics link button
+                bx1, by1, bx2, by2 = cx1 + ui_scale.s(14), cy2 - ui_scale.s(36), cx2 - ui_scale.s(14), cy2 - ui_scale.s(12)
+                self.canvas.create_rectangle(bx1, by1, bx2, by2, fill=P["bg_btn"], outline=P["border"])
+                self.canvas.create_text((bx1 + bx2) // 2, (by1 + by2) // 2, text="Open Claude Profile Diagnostics", font=ui_scale.f_meta, fill=P["accent_soft"])
+                self._register_click("claude_diag_btn", (bx1, by1, bx2, by2), lambda: ClaudeAccountsDialog(self.root, self.config))
+            else:
+                pm = pd.primary_metric if pd else None
+                sm = pd.secondary_metric if pd else None
+                p_pct = pm.remaining_pct if (pm and pm.remaining_pct is not None) else (pm.pct if pm else None)
+                s_pct = sm.remaining_pct if (sm and sm.remaining_pct is not None) else (sm.pct if sm else None)
+                p_lbl = pm.label if pm else "Primary Window"
+                s_lbl = sm.label if sm else "Secondary Window"
 
-        # 1. Question Title (Bold & Readable)
-        q_text = sig.question
-        if len(q_text) > 44:
-            q_text = q_text[:42] + "…"
-        self.canvas.create_text(x1 + ui_scale.s(14), y1 + ui_scale.s(18), text=q_text, font=ui_scale.f_card_title, fill=C_TEXT_WHITE, anchor="w")
+                self.canvas.create_text(cx1 + ui_scale.s(14), body_y + ui_scale.s(18), text=p_lbl.title(), font=ui_scale.f_meta, fill=P["text_secondary"], anchor="w")
+                self.canvas.create_text(cx2 - ui_scale.s(14), body_y + ui_scale.s(18), text=f"{int(p_pct)}% left" if p_pct is not None else "N/A", font=ui_scale.f_secondary_metric, fill=P["green_text"] if p_pct is not None else P["text_muted"], anchor="e")
+                self._draw_progress_bar(cx1 + ui_scale.s(14), body_y + ui_scale.s(30), card_w - ui_scale.s(28), ui_scale.s(6), p_pct, accent_c)
+                self.canvas.create_text(cx1 + ui_scale.s(14), body_y + ui_scale.s(46), text=(pm.reset or "Reset N/A") if pm else "Syncing…", font=ui_scale.f_mono_meta, fill=P["text_muted"], anchor="w")
 
-        # 2. Probability Percentage (Big Consolas)
-        prob_pct = int(round(sig.yes_probability * 100))
-        prob_str = f"{prob_pct}%"
-        self.canvas.create_text(x2 - ui_scale.s(14), y1 + ui_scale.s(22), text=prob_str, font=ui_scale.f_primary_metric, fill="#00E5FF", anchor="e")
+                self.canvas.create_text(cx1 + ui_scale.s(14), body_y + ui_scale.s(76), text=s_lbl.title(), font=ui_scale.f_meta, fill=P["text_secondary"], anchor="w")
+                self.canvas.create_text(cx2 - ui_scale.s(14), body_y + ui_scale.s(76), text=f"{int(s_pct)}% left" if s_pct is not None else "N/A", font=ui_scale.f_secondary_metric, fill=P["text_primary"] if s_pct is not None else P["text_muted"], anchor="e")
+                self._draw_progress_bar(cx1 + ui_scale.s(14), body_y + ui_scale.s(88), card_w - ui_scale.s(28), ui_scale.s(6), s_pct, accent_c)
+                self.canvas.create_text(cx1 + ui_scale.s(14), body_y + ui_scale.s(104), text=(sm.reset or "Reset N/A") if sm else "", font=ui_scale.f_mono_meta, fill=P["text_muted"], anchor="w")
 
-        # 3. Sub-header: Category badge (left) & 24H Delta Movement (right)
-        cat_badge = sig.category.upper()
-        self.canvas.create_text(x1 + ui_scale.s(14), y1 + ui_scale.s(36), text=cat_badge, font=ui_scale.f_badge, fill="#38EF7D", anchor="w")
+                src = (pd.source_info if (pd and pd.source_info) else "Local auth")[:34]
+                self.canvas.create_text(cx1 + ui_scale.s(14), cy2 - ui_scale.s(14), text=src, font=ui_scale.f_meta, fill=P["text_muted"], anchor="w")
+                self._register_click(f"ai_card_{pid}", (cx1, cy1, cx2, cy2), lambda p=pid: self._send_page_to_minitoo(p))
 
-        delta = sig.change_24h_pts
-        d_col = C_GREEN if delta >= 0 else C_RED
-        d_sym = "▲" if delta >= 0 else "▼"
-        d_str = f"{d_sym} {abs(delta):.1f} pts / 24H"
-        self.canvas.create_text(x2 - ui_scale.s(14), y1 + ui_scale.s(42), text=d_str, font=ui_scale.f_secondary_metric, fill=d_col, anchor="e")
+        rows = (len(ai_specs) + cols - 1) // cols
+        y += rows * card_h + (rows - 1) * gap + gap
 
-        # Divider
-        self.canvas.create_line(x1 + ui_scale.s(14), y1 + ui_scale.s(52), x2 - ui_scale.s(14), y1 + ui_scale.s(52), fill="#1E2B25", width=1)
+        # Local AI Agent Activity Panel
+        act_pd = self.state.get_page("ai_activity")
+        items = (act_pd.items_list or []) if act_pd else []
+        row_h = ui_scale.s(36)
+        panel_h = ui_scale.s(34) + max(1, len(items)) * row_h
+        body_y = self._draw_panel_box(pad, y, pad + avail_w, y + panel_h, "Local AI Agent Activity", "Process monitor")
+        if not items:
+            self.canvas.create_text(pad + ui_scale.s(14), body_y + row_h // 2, text="No active local agent processes detected.", font=ui_scale.f_body, fill=P["text_muted"], anchor="w")
+        else:
+            ry = body_y
+            for idx, it in enumerate(items):
+                if idx > 0:
+                    self.canvas.create_line(pad + 1, ry, pad + avail_w - 1, ry, fill=P["border_subtle"])
+                wk = it.get("working", False)
+                el = it.get("elapsed", "")
+                self.canvas.create_oval(pad + ui_scale.s(14), ry + row_h // 2 - 3, pad + ui_scale.s(20), ry + row_h // 2 + 3, fill=P["green"] if wk else P["text_dim"], outline="")
+                self.canvas.create_text(pad + ui_scale.s(28), ry + row_h // 2, text=it.get("name", "Agent"), font=ui_scale.f_body_bold, fill=P["text_primary"], anchor="w")
+                st_str = f"Working · {el}" if (wk and el) else ("Working" if wk else "Idle")
+                self.canvas.create_text(pad + avail_w - ui_scale.s(14), ry + row_h // 2, text=st_str, font=ui_scale.f_mono_meta, fill=P["green_text"] if wk else P["text_muted"], anchor="e")
+                ry += row_h
+        return y + panel_h
 
-        # 4. Volume, Liquidity & Attention Score
-        meta_str = f"VOL: {sig.formatted_volume}   LIQ: {sig.formatted_liquidity}   ATTN: {int(sig.attention_score)}"
-        self.canvas.create_text(x1 + ui_scale.s(14), y1 + ui_scale.s(64), text=meta_str, font=ui_scale.f_meta, fill=C_TEXT_MUTED, anchor="w")
+    # ==========================================================================
+    # VIEW 3: DEDICATED MARKETS PAGE
+    # ==========================================================================
+    def _draw_markets_page_canvas(self, cur_w: int) -> int:
+        pad = ui_scale.s(14)
+        gap = ui_scale.s(12)
+        avail_w = max(ui_scale.s(360), cur_w - 2 * pad)
+        y = pad
 
-        # 5. Related Headlines
-        self.canvas.create_text(x1 + ui_scale.s(14), y1 + ui_scale.s(84), text="Related Context & Headlines:", font=ui_scale.f_meta, fill="#38EF7D", anchor="w")
+        y = self._draw_watchlist_panel(pad, y, avail_w, max_rows=5, fixed_tab="crypto")
+        y += gap
+        y = self._draw_watchlist_panel(pad, y, avail_w, max_rows=10, fixed_tab="stocks")
+        y += gap
+        y = self._draw_watchlist_panel(pad, y, avail_w, max_rows=5, fixed_tab="signals")
+        return y
 
-        headlines = sig.related_headlines or []
-        row_y = y1 + ui_scale.s(102)
-        for hl in headlines[:2]:
-            hl_title = hl.headline
-            if len(hl_title) > 46:
-                hl_title = hl_title[:44] + "…"
-            self.canvas.create_text(x1 + ui_scale.s(14), row_y, text=f"• {hl_title}", font=ui_scale.f_body, fill=C_TEXT_WHITE, anchor="w")
-            src_str = f"{hl.source} · {hl.time_ago}"
-            self.canvas.create_text(x2 - ui_scale.s(14), row_y, text=src_str, font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="e")
-            row_y += ui_scale.s(18)
+    # ==========================================================================
+    # VIEW 4: DEDICATED SYSTEM PAGE
+    # ==========================================================================
+    def _draw_system_page_canvas(self, cur_w: int) -> int:
+        pad = ui_scale.s(14)
+        gap = ui_scale.s(12)
+        avail_w = max(ui_scale.s(360), cur_w - 2 * pad)
+        y = pad
 
-        # 6. Disclaimer Footer
-        disc_str = "MARKET-IMPLIED PROBABILITY · NOT NEWS FACT · polymarket.com"
-        self.canvas.create_text(x1 + ui_scale.s(14), y2 - ui_scale.s(12), text=disc_str, font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
+        two_col = avail_w >= ui_scale.s(640)
+        col_w = (avail_w - gap) // 2 if two_col else avail_w
+        card_h = ui_scale.s(210)
 
-    def _draw_signals_section(self, curr_y: int, cur_w: int) -> int:
-        margin = ui_scale.grid_margin
-        gap = ui_scale.gap
-        avail_w = cur_w - 2 * margin
+        # 1. Local Workstation Card
+        pc_pd = self.state.get_page("local_pc")
+        body_y = self._draw_panel_box(pad, y, pad + col_w, y + card_h, "Local Workstation", "Live" if pc_pd else "Syncing", P["green_text"] if pc_pd else P["text_muted"])
+        pc_pm = pc_pd.primary_metric if pc_pd else None
+        pc_sm = pc_pd.secondary_metric if pc_pd else None
+        pc_em = (pc_pd.extra_metrics[0] if (pc_pd and pc_pd.extra_metrics) else None)
 
-        # Breathing room
-        curr_y += ui_scale.s(14)
+        metrics = [
+            (f"GPU ({pc_pd.footer_left if (pc_pd and pc_pd.footer_left) else 'NVIDIA'})", pc_pm.value if pc_pm else "N/A", pc_pm.pct if pc_pm else None, P["accent"]),
+            ("Memory (RAM)", pc_sm.value if pc_sm else "N/A", pc_sm.pct if pc_sm else None, P["green"]),
+            ("CPU", pc_em.value if pc_em else "N/A", pc_em.pct if pc_em else None, P["green"]),
+        ]
+        my = body_y + ui_scale.s(18)
+        for ml, mv, mpct, mcol in metrics:
+            self.canvas.create_text(pad + ui_scale.s(14), my, text=ml[:24], font=ui_scale.f_meta, fill=P["text_secondary"], anchor="w")
+            self.canvas.create_text(pad + col_w - ui_scale.s(14), my, text=mv, font=ui_scale.f_secondary_metric, fill=P["text_bright"], anchor="e")
+            self._draw_progress_bar(pad + ui_scale.s(14), my + ui_scale.s(12), col_w - ui_scale.s(28), ui_scale.s(6), mpct, mcol)
+            my += ui_scale.s(46)
+        self._register_click("sys_local_pc", (pad, y, pad + col_w, y + card_h), lambda: self._send_page_to_minitoo("local_pc"))
 
-        # Header Title
+        # 2. Remote GPU Node Card (Live if configured; Clean Optional Empty State if not)
+        rx1 = (pad + col_w + gap) if two_col else pad
+        ry1 = y if two_col else (y + card_h + gap)
+        rx2 = rx1 + (avail_w - col_w - gap if two_col else avail_w)
+        dgx_host = (self.config.dgx_host or "").strip()
+        dgx_pd = self.state.get_page("dgx_spark")
+
+        if not dgx_host:
+            b_y = self._draw_panel_box(rx1, ry1, rx2, ry1 + card_h, "Remote GPU Node", "Optional", P["text_muted"])
+            self.canvas.create_text(
+                rx1 + ui_scale.s(14), b_y + ui_scale.s(26),
+                text="Not configured", font=ui_scale.f_body_bold, fill=P["text_primary"], anchor="w",
+            )
+            self.canvas.create_text(
+                rx1 + ui_scale.s(14), b_y + ui_scale.s(52),
+                text="Connect an optional SSH GPU host (e.g., NVIDIA DGX Spark)\nin Settings to monitor remote GPU load, memory, and temp.",
+                font=ui_scale.f_body, fill=P["text_muted"], anchor="nw",
+            )
+            bx1, by1, bx2, by2 = rx1 + ui_scale.s(14), ry1 + card_h - ui_scale.s(44), rx1 + ui_scale.s(190), ry1 + card_h - ui_scale.s(16)
+            self.canvas.create_rectangle(bx1, by1, bx2, by2, fill=P["bg_btn"], outline=P["border"])
+            self.canvas.create_text((bx1 + bx2) // 2, (by1 + by2) // 2, text="Configure in Settings →", font=ui_scale.f_meta, fill=P["accent_soft"])
+            self._register_click("cfg_remote_gpu", (bx1, by1, bx2, by2), lambda: self._switch_nav("settings"))
+        else:
+            st_lbl = "Online" if (dgx_pd and not dgx_pd.is_offline) else "Offline"
+            st_c = P["green_text"] if st_lbl == "Online" else P["amber_text"]
+            b_y = self._draw_panel_box(rx1, ry1, rx2, ry1 + card_h, f"Remote GPU · {dgx_host}", st_lbl, st_c)
+            if dgx_pd and not dgx_pd.is_offline:
+                d_pm = dgx_pd.primary_metric
+                d_sm = dgx_pd.secondary_metric
+                self.canvas.create_text(rx1 + ui_scale.s(14), b_y + ui_scale.s(22), text="Remote GPU Load", font=ui_scale.f_meta, fill=P["text_secondary"], anchor="w")
+                self.canvas.create_text(rx2 - ui_scale.s(14), b_y + ui_scale.s(22), text=d_pm.value if d_pm else "N/A", font=ui_scale.f_secondary_metric, fill=P["green_text"], anchor="e")
+                self._draw_progress_bar(rx1 + ui_scale.s(14), b_y + ui_scale.s(36), (rx2 - rx1) - ui_scale.s(28), ui_scale.s(6), d_pm.pct if d_pm else None, P["green"])
+                if d_pm and d_pm.reset:
+                    self.canvas.create_text(rx1 + ui_scale.s(14), b_y + ui_scale.s(54), text=d_pm.reset, font=ui_scale.f_mono_meta, fill=P["text_muted"], anchor="w")
+                if d_sm:
+                    self.canvas.create_text(rx1 + ui_scale.s(14), b_y + ui_scale.s(86), text="Memory", font=ui_scale.f_meta, fill=P["text_secondary"], anchor="w")
+                    self.canvas.create_text(rx2 - ui_scale.s(14), b_y + ui_scale.s(86), text=d_sm.value, font=ui_scale.f_secondary_metric, fill=P["text_primary"], anchor="e")
+                    self._draw_progress_bar(rx1 + ui_scale.s(14), b_y + ui_scale.s(100), (rx2 - rx1) - ui_scale.s(28), ui_scale.s(6), d_sm.pct, P["accent"])
+            else:
+                last_seen = dgx_pd.offline_sub if dgx_pd else "Unreachable"
+                self.canvas.create_text(rx1 + ui_scale.s(14), b_y + ui_scale.s(34), text=f"ssh://{dgx_host} offline", font=ui_scale.f_body_bold, fill=P["amber_text"], anchor="w")
+                self.canvas.create_text(rx1 + ui_scale.s(14), b_y + ui_scale.s(58), text=f"Last seen: {last_seen}", font=ui_scale.f_mono_meta, fill=P["text_muted"], anchor="w")
+            self._register_click("sys_dgx", (rx1, ry1, rx2, ry1 + card_h), lambda: self._send_page_to_minitoo("dgx_spark"))
+
+        y = (ry1 + card_h) + gap
+
+        # 3. Services & Git Workspace Bottom Row
+        srv_pd = self.state.get_page("services")
+        cod_pd = self.state.get_page("coding")
+        srv_items = (srv_pd.items_list or []) if srv_pd else []
+        srv_h = max(ui_scale.s(156), ui_scale.s(34) + max(1, len(srv_items)) * ui_scale.s(30))
+
+        b_srv = self._draw_panel_box(pad, y, pad + col_w, y + srv_h, "Local Services Health", srv_pd.badge if srv_pd else "—", P["text_secondary"])
+        sy = b_srv
+        for idx, it in enumerate(srv_items):
+            if idx > 0:
+                self.canvas.create_line(pad + 1, sy, pad + col_w - 1, sy, fill=P["border_subtle"])
+            on = it.get("online", False)
+            self.canvas.create_oval(pad + ui_scale.s(14), sy + ui_scale.s(12), pad + ui_scale.s(20), sy + ui_scale.s(18), fill=P["green"] if on else P["text_dim"], outline="")
+            self.canvas.create_text(pad + ui_scale.s(28), sy + ui_scale.s(15), text=it.get("name", "Service"), font=ui_scale.f_body, fill=P["text_primary"], anchor="w")
+            self.canvas.create_text(pad + col_w - ui_scale.s(14), sy + ui_scale.s(15), text="Online" if on else "Off", font=ui_scale.f_mono_meta, fill=P["green_text"] if on else P["text_muted"], anchor="e")
+            sy += ui_scale.s(30)
+        self._register_click("sys_services", (pad, y, pad + col_w, y + srv_h), lambda: self._send_page_to_minitoo("services"))
+
+        cx1 = (pad + col_w + gap) if two_col else pad
+        cy1 = y if two_col else (y + srv_h + gap)
+        cx2 = cx1 + (avail_w - col_w - gap if two_col else avail_w)
+        b_cod = self._draw_panel_box(cx1, cy1, cx2, cy1 + srv_h, "Active Git Workspace", cod_pd.badge if cod_pd else "—", P["green_text"] if (cod_pd and cod_pd.badge == "CLEAN") else P["amber_text"])
+        repo_v = cod_pd.primary_metric.value if (cod_pd and cod_pd.primary_metric) else "—"
+        branch_v = cod_pd.secondary_metric.value if (cod_pd and cod_pd.secondary_metric) else "—"
+        state_v = cod_pd.secondary_metric.reset if (cod_pd and cod_pd.secondary_metric and cod_pd.secondary_metric.reset) else "—"
+        model_v = cod_pd.extra_metrics[0].value if (cod_pd and cod_pd.extra_metrics) else "N/A"
+        cy = b_cod + ui_scale.s(18)
+        for k, v in (("Repository", repo_v), ("Branch", branch_v), ("Working tree", state_v), ("Active model", model_v)):
+            self.canvas.create_text(cx1 + ui_scale.s(14), cy, text=k, font=ui_scale.f_meta, fill=P["text_muted"], anchor="w")
+            self.canvas.create_text(cx2 - ui_scale.s(14), cy, text=str(v)[:24], font=ui_scale.f_mono_body, fill=P["text_primary"], anchor="e")
+            cy += ui_scale.s(26)
+        self._register_click("sys_coding", (cx1, cy1, cx2, cy1 + srv_h), lambda: self._send_page_to_minitoo("coding"))
+
+        return cy1 + srv_h
+
+    # ==========================================================================
+    # VIEW 5: CREATOR STUDIO LAUNCHER & DISTRACTION-FREE CAPTURE VIEW
+    # ==========================================================================
+    def _draw_creator_studio_canvas(self, cur_w: int) -> int:
+        pad = ui_scale.s(14)
+        avail_w = max(ui_scale.s(360), cur_w - 2 * pad)
+        y = pad
+        h = ui_scale.s(180)
+        b_y = self._draw_panel_box(pad, y, pad + avail_w, y + h, "Creator Capture Studio", "OBS / YouTube Shorts / X")
+
         self.canvas.create_text(
-            margin,
-            curr_y + ui_scale.s(10),
-            text="─── [ MARKET SIGNALS & PREDICTIONS ] ",
-            font=ui_scale.f_section_title,
-            fill="#38EF7D",
-            anchor="w",
+            pad + ui_scale.s(14), b_y + ui_scale.s(24),
+            text="Launch distraction-free 16:9 widescreen or 9:16 vertical layouts stripped of sidebar chrome.\nPress Esc anytime to return to the workspace.",
+            font=ui_scale.f_body, fill=P["text_secondary"], anchor="nw",
         )
 
-        # Focus button
-        fx1 = margin + ui_scale.s(310)
-        fx2 = fx1 + ui_scale.s(78)
-        fy1 = curr_y
-        fy2 = curr_y + ui_scale.s(22)
-        self.canvas.create_rectangle(fx1, fy1, fx2, fy2, fill="#131B2A", outline="#25354F", width=1)
-        self.canvas.create_text(
-            (fx1 + fx2) // 2,
-            (fy1 + fy2) // 2,
-            text="[ 🔍 FOCUS ]",
-            font=ui_scale.f_btn,
-            fill="#38EF7D",
-            anchor="center",
-        )
-        self.focus_btn_bounds[SECTION_SIGNALS] = (fx1, fy1, fx2, fy2)
+        bx = pad + ui_scale.s(14)
+        by1, by2 = b_y + ui_scale.s(82), b_y + ui_scale.s(114)
+        for key, lbl, aspect, primary in (
+            ("launch_16_9", "Launch 16:9 Widescreen", "16:9", True),
+            ("launch_9_16", "Launch 9:16 Vertical Shorts", "9:16", False),
+        ):
+            bw = ui_scale.s(190)
+            fill = P["accent_btn"] if primary else P["bg_btn"]
+            out = P["accent"] if primary else P["border"]
+            fg = "#FFFFFF" if primary else P["text_primary"]
+            self.canvas.create_rectangle(bx, by1, bx + bw, by2, fill=fill, outline=out)
+            self.canvas.create_text(bx + bw // 2, (by1 + by2) // 2, text=lbl, font=ui_scale.f_btn_bold if primary else ui_scale.f_btn, fill=fg)
+            self._register_click(key, (bx, by1, bx + bw, by2), lambda a=aspect: self._enter_creator_with_aspect(a))
+            bx += bw + ui_scale.s(10)
 
-        # Context on right
-        sub_text = "Polymarket Prediction Odds & Live Market News · Attention Weighted"
-        self.canvas.create_text(cur_w - margin, curr_y + ui_scale.s(10), text=sub_text, font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="e")
+        return y + h
 
-        curr_y += ui_scale.s(28)
+    def _enter_creator_with_aspect(self, aspect: str):
+        self.creator_aspect = aspect
+        self.config.creator_aspect = aspect
+        self.creator_mode = True
+        self.config.creator_mode = True
+        self.config.save()
+        self._layout_shell_columns()
+        self._render_gui(force=True)
 
-        # Get Signals
-        page_data = self.state.get_page("signals")
-        signals = page_data.signals_data if page_data else []
-
-
-        # Responsive columns (3 columns on wide 1080p, 2 on medium, 1 on small)
-        if avail_w >= 1350:
-            num_cols = 3
-        elif avail_w >= 850:
-            num_cols = 2
-        else:
-            num_cols = 1
-
-        card_w = (avail_w - (num_cols - 1) * gap) // num_cols
-        card_h = ui_scale.s(190)
-
-        for idx, sig in enumerate(signals[:5]):
-            col = idx % num_cols
-            row = idx // num_cols
-            cx1 = margin + col * (card_w + gap)
-            cy1 = curr_y + row * (card_h + gap)
-            cx2 = cx1 + card_w
-            cy2 = cy1 + card_h
-
-            c_key = f"signal_{sig.event_id}"
-            self.card_bounds[c_key] = (cx1, cy1, cx2, cy2)
-            is_hover = (c_key == self.hovered_card)
-            self._draw_signal_card(sig, cx1, cy1, cx2, cy2, is_hover=is_hover)
-
-        total_rows = (min(len(signals), 5) + num_cols - 1) // num_cols
-        return curr_y + total_rows * (card_h + gap) + ui_scale.s(6)
-
-    def _draw_local_pc_card(self, page: PageData, x1: int, y1: int, x2: int, y2: int, is_enabled: bool = True):
-        card_w = x2 - x1
-        pm = page.primary_metric
-        sm = page.secondary_metric
-        em = page.extra_metrics[0] if page.extra_metrics else None
-
-        gpu_val = pm.value if pm else "N/A"
-        gpu_pct = pm.pct if pm else None
-        gpu_c = C_RED if (gpu_pct and gpu_pct >= 90) else (C_AMBER if (gpu_pct and gpu_pct >= 75) else C_GREEN)
-        if not is_enabled:
-            gpu_c = C_TEXT_DIM
-
-        self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(38), text="GPU LOAD", font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-        self.canvas.create_text(x2 - ui_scale.s(12), y1 + ui_scale.s(38), text=gpu_val, font=ui_scale.f_primary_metric, fill=gpu_c, anchor="e")
-        self._draw_segmented_bar(x1 + ui_scale.s(12), y1 + ui_scale.s(50), card_w - ui_scale.s(24), ui_scale.s(6), gpu_pct if is_enabled else None, gpu_c, num_blocks=12)
-
-        sub_info = pm.reset if pm else ""
-        self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(65), text=sub_info, font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-
-        ram_val = sm.value if sm else "N/A"
-        ram_pct = sm.pct if sm else None
-        ram_c = C_RED if (ram_pct and ram_pct >= 90) else (C_AMBER if (ram_pct and ram_pct >= 75) else "#37C3F5")
-        if not is_enabled:
-            ram_c = C_TEXT_DIM
-
-        self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(82), text="RAM LOAD", font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-        self.canvas.create_text(x2 - ui_scale.s(12), y1 + ui_scale.s(82), text=ram_val, font=ui_scale.f_secondary_metric, fill=ram_c, anchor="e")
-        self._draw_segmented_bar(x1 + ui_scale.s(12), y1 + ui_scale.s(94), card_w - ui_scale.s(24), ui_scale.s(5), ram_pct if is_enabled else None, ram_c, num_blocks=12)
-
-        cpu_val = em.value if em else "N/A"
-        cpu_pct = em.pct if em else None
-        cpu_c = C_RED if (cpu_pct and cpu_pct >= 90) else (C_AMBER if (cpu_pct and cpu_pct >= 75) else C_GREEN)
-        if not is_enabled:
-            cpu_c = C_TEXT_DIM
-        self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(110), text=f"CPU: {cpu_val}", font=ui_scale.f_meta, fill=cpu_c, anchor="w")
-
-        footer_t = page.footer_right or "DESKTOP PC"
-        self.canvas.create_text(x1 + ui_scale.s(12), y2 - ui_scale.s(12), text=footer_t[:28], font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-
-    def _draw_dgx_card(self, page: PageData, x1: int, y1: int, x2: int, y2: int, is_enabled: bool = True):
-        card_w = x2 - x1
-        if page.is_offline:
-            self.canvas.create_text((x1 + x2) // 2, y1 + ui_scale.s(55), text="OFFLINE", font=ui_scale.f_primary_metric, fill=C_RED if is_enabled else C_TEXT_DIM, anchor="center")
-            self.canvas.create_text((x1 + x2) // 2, y1 + ui_scale.s(82), text=f"LAST SEEN: {page.offline_sub or 'N/A'}", font=ui_scale.f_meta, fill=C_AMBER if is_enabled else C_TEXT_DIM, anchor="center")
-            self.canvas.create_text(x1 + ui_scale.s(12), y2 - ui_scale.s(12), text=f"ssh://{self.config.dgx_host}", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-        else:
-            pm = page.primary_metric
-            gpu_val = pm.value if pm else "N/A"
-            gpu_pct = pm.pct if pm else None
-            gpu_c = "#76B900" if is_enabled else C_TEXT_DIM
-
-            self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(40), text="DGX GPU LOAD", font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-            self.canvas.create_text(x2 - ui_scale.s(12), y1 + ui_scale.s(40), text=gpu_val, font=ui_scale.f_primary_metric, fill=gpu_c, anchor="e")
-            self._draw_segmented_bar(x1 + ui_scale.s(12), y1 + ui_scale.s(52), card_w - ui_scale.s(24), ui_scale.s(7), gpu_pct if is_enabled else None, gpu_c, num_blocks=12)
-
-            if pm and pm.reset:
-                self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(70), text=pm.reset, font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-            self.canvas.create_text(x1 + ui_scale.s(12), y2 - ui_scale.s(12), text="NVIDIA DGX SPARK", font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-
-    def _draw_activity_card(self, page: PageData, x1: int, y1: int, x2: int, y2: int, is_enabled: bool = True):
-        items = page.items_list or []
-        row_h = ui_scale.s(26)
-        for idx, it in enumerate(items[:3]):
-            iy = y1 + ui_scale.s(38) + idx * row_h
-            name = it.get("name", "AGENT")
-            working = it.get("working", False)
-            elapsed = it.get("elapsed", "")
-
-            dot_c = (C_GREEN if working else C_TEXT_DIM) if is_enabled else C_TEXT_DIM
-            stat_t = "WORKING" if working else "IDLE"
-
-            self.canvas.create_oval(x1 + ui_scale.s(12), iy + ui_scale.s(3), x1 + ui_scale.s(18), iy + ui_scale.s(9), fill=dot_c, outline="")
-            self.canvas.create_text(x1 + ui_scale.s(24), iy + ui_scale.s(6), text=name[:14], font=ui_scale.f_secondary_metric, fill=C_TEXT_WHITE if is_enabled else C_TEXT_DIM, anchor="w")
-            self.canvas.create_text(x2 - ui_scale.s(12), iy + ui_scale.s(6), text=stat_t, font=ui_scale.f_meta, fill=dot_c, anchor="e")
-            if working and elapsed:
-                self.canvas.create_text(x1 + ui_scale.s(24), iy + ui_scale.s(18), text=f"active {elapsed.lower()}", font=ui_scale.f_meta, fill=C_TEXT_DIM, anchor="w")
-
-        self.canvas.create_text(x1 + ui_scale.s(12), y2 - ui_scale.s(12), text="AGENT POOL / LOCAL DAEMONS", font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-
-    def _draw_services_card(self, page: PageData, x1: int, y1: int, x2: int, y2: int, is_enabled: bool = True):
-        items = page.items_list or []
-        row_h = ui_scale.s(19)
-        for idx, it in enumerate(items[:5]):
-            iy = y1 + ui_scale.s(34) + idx * row_h
-            name = it.get("name", "SERVICE")
-            online = it.get("online", False)
-
-            dot_c = (C_GREEN if online else C_TEXT_DIM) if is_enabled else C_TEXT_DIM
-            st_text = "OK" if online else "OFF"
-
-            self.canvas.create_oval(x1 + ui_scale.s(12), iy + ui_scale.s(4), x1 + ui_scale.s(17), iy + ui_scale.s(9), fill=dot_c, outline="")
-            self.canvas.create_text(x1 + ui_scale.s(22), iy + ui_scale.s(6), text=name[:16], font=ui_scale.f_body, fill=C_TEXT_WHITE if is_enabled else C_TEXT_DIM, anchor="w")
-            self.canvas.create_text(x2 - ui_scale.s(12), iy + ui_scale.s(6), text=st_text, font=ui_scale.f_secondary_metric, fill=dot_c, anchor="e")
-
-        self.canvas.create_text(x1 + ui_scale.s(12), y2 - ui_scale.s(12), text="WORKSTATION HEALTH", font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-
-    def _draw_coding_card(self, page: PageData, x1: int, y1: int, x2: int, y2: int, is_enabled: bool = True):
-        pm = page.primary_metric
-        sm = page.secondary_metric
-        em = page.extra_metrics[0] if page.extra_metrics else None
-
-        repo_val = pm.value if pm else "claude-minitoo"
-        branch_val = sm.value if sm else "main"
-        state_val = sm.reset if (sm and sm.reset) else "CLEAN"
-        model_val = em.value if em else "Claude 3.7 Sonnet"
-
-        self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(36), text="REPO", font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-        self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(50), text=repo_val[:18], font=ui_scale.f_secondary_metric, fill="#37C3F5" if is_enabled else C_TEXT_DIM, anchor="w")
-
-        self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(70), text="BRANCH", font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-        self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(84), text=branch_val[:14], font=ui_scale.f_secondary_metric, fill=C_TEXT_WHITE if is_enabled else C_TEXT_DIM, anchor="w")
-
-        st_color = (C_GREEN if "CLEAN" in state_val else C_AMBER) if is_enabled else C_TEXT_DIM
-        self.canvas.create_text(x2 - ui_scale.s(12), y1 + ui_scale.s(70), text="GIT STATE", font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="e")
-        self.canvas.create_text(x2 - ui_scale.s(12), y1 + ui_scale.s(84), text=state_val[:10], font=ui_scale.f_secondary_metric, fill=st_color, anchor="e")
-
-        self.canvas.create_text(x1 + ui_scale.s(12), y1 + ui_scale.s(104), text=f"AI: {model_val[:16]}", font=ui_scale.f_meta, fill=C_PURPLE if is_enabled else C_TEXT_DIM, anchor="w")
-        self.canvas.create_text(x1 + ui_scale.s(12), y2 - ui_scale.s(12), text="ACTIVE WORKSPACE", font=ui_scale.f_meta, fill=C_TEXT_MUTED if is_enabled else C_TEXT_DIM, anchor="w")
-
-    def _draw_segmented_bar(
-        self,
-        x: int,
-        y: int,
-        width: int,
-        height: int,
-        percent: Optional[float],
-        active_color: str,
-        num_blocks: int = 12,
-    ):
-        gap = max(1, ui_scale.s(2))
-        total_gaps = (num_blocks - 1) * gap
-        block_w = max(2, (width - total_gaps) // num_blocks)
-
-        filled = 0
-        if percent is not None:
-            filled = max(0, min(num_blocks, round((percent / 100.0) * num_blocks)))
-
-        for i in range(num_blocks):
-            bx1 = x + i * (block_w + gap)
-            by1 = y
-            bx2 = bx1 + block_w
-            by2 = y + height
-            fill_c = active_color if i < filled else "#171F2E"
-            outline_c = active_color if i < filled else "#212C40"
-            self.canvas.create_rectangle(bx1, by1, bx2, by2, fill=fill_c, outline=outline_c, width=1)
+    def _draw_creator_capture_canvas(self, cur_w: int) -> int:
+        if self.creator_aspect == "9:16":
+            col_w = min(ui_scale.s(480), cur_w - ui_scale.s(28))
+            x1 = max(ui_scale.s(14), (cur_w - col_w) // 2)
+            y = ui_scale.s(14)
+            preset = self.config.active_preset
+            if preset == PRESET_AI:
+                y = self._draw_ai_summary_panel(x1, y, col_w)
+            elif preset == PRESET_STOCKS:
+                y = self._draw_watchlist_panel(x1, y, col_w, max_rows=6, fixed_tab="stocks")
+            elif preset == PRESET_SIGNALS:
+                y = self._draw_watchlist_panel(x1, y, col_w, max_rows=4, fixed_tab="signals")
+            elif preset == PRESET_SYSTEM:
+                y = self._draw_workstation_summary_panel(x1, y, col_w)
+            else:
+                y = self._draw_kpi_ribbon(x1, y, col_w, ui_scale.s(10))
+                y += ui_scale.s(10)
+                y = self._draw_watchlist_panel(x1, y, col_w, max_rows=5, fixed_tab="crypto")
+            return y
+        return self._draw_overview_canvas(cur_w)
 
 
 def main():
-    # Retired login commands cannot silently start a background dashboard.
     if "--minimized" in sys.argv:
         return
     from lifecycle import initialize

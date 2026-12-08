@@ -36,24 +36,27 @@ from config import (
 from detector import detect_minitoo_port, get_all_com_ports, detect_minitoo_connection_state, open_windows_bluetooth_settings
 from subproc import check_output_hidden, run_hidden
 
-from ui_scale import ui_scale, UI_SCALE_OPTIONS
+from ui_scale import ui_scale, UI_SCALE_OPTIONS, PALETTE, UI_FONT_SANS, UI_FONT_MONO
 import claude_usage
 
-# Design System
-C_BG = "#0A0E17"
-C_PANEL_BG = "#111622"
-C_BORDER = "#1E273A"
-C_HOVER = "#2D3B54"
-C_CYAN = "#00E5FF"
-C_GREEN = "#32E68C"
-C_AMBER = "#F5AF32"
-C_RED = "#F54B4B"
-C_CORAL = "#F58C3C"
-C_GOLD = "#F7931A"
-C_PURPLE = "#B98CFF"
-C_TEXT_WHITE = "#E6EDF5"
-C_TEXT_MUTED = "#7D8C9F"
-C_TEXT_DIM = "#505E73"
+# Option B Design System (Dark Graphite + Single Ice Blue Accent)
+C_BG = PALETTE["bg_base"]
+C_PANEL_BG = PALETTE["bg_panel"]
+C_PANEL_HDR = PALETTE["bg_panel_hdr"]
+C_BORDER = PALETTE["border"]
+C_HOVER = PALETTE["border_hover"]
+C_CYAN = PALETTE["accent"]
+C_ACCENT_SOFT = PALETTE["accent_soft"]
+C_ACCENT_BTN = PALETTE["accent_btn"]
+C_GREEN = PALETTE["green_text"]
+C_AMBER = PALETTE["amber_text"]
+C_RED = PALETTE["red_text"]
+C_CORAL = PALETTE["accent_soft"]
+C_GOLD = PALETTE["text_primary"]
+C_PURPLE = PALETTE["accent_soft"]
+C_TEXT_WHITE = PALETTE["text_primary"]
+C_TEXT_MUTED = PALETTE["text_secondary"]
+C_TEXT_DIM = PALETTE["text_muted"]
 
 
 # ==============================================================================
@@ -68,27 +71,45 @@ class FirstRunDialog(tk.Toplevel):
     and never hangs startup when hardware is absent.
     """
 
-    def __init__(self, parent: tk.Tk, config: DashboardConfig, on_open_dashboard: Callable[[], None]):
+    def __init__(
+        self,
+        parent: tk.Tk,
+        config: DashboardConfig,
+        on_open_dashboard: Callable[[], None],
+        minitoo_controller: Optional[Any] = None,
+    ):
         super().__init__(parent)
         self.config = config
         self.on_open_dashboard = on_open_dashboard
+        self.minitoo_controller = minitoo_controller
+        self._alive = True
 
-        self.title("AI Desk Dashboard — First-Run Device Setup")
-        self.geometry("520x620")
+        self.title("AI Desk Dashboard — First-Run Setup")
+        self.geometry("500x580")
         self.resizable(False, False)
         self.configure(bg=C_BG)
         self.transient(parent)
         self.grab_set()
+        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
 
         self.update_idletasks()
-        px = parent.winfo_x() + (parent.winfo_width() - 520) // 2
-        py = parent.winfo_y() + (parent.winfo_height() - 620) // 2
+        px = parent.winfo_x() + (parent.winfo_width() - 500) // 2
+        py = parent.winfo_y() + (parent.winfo_height() - 580) // 2
         self.geometry(f"+{max(40, px)}+{max(30, py)}")
 
         self.container = tk.Frame(self, bg=C_BG)
         self.container.pack(fill="both", expand=True)
 
         self._show_screen_1()
+
+    def _on_cancel(self):
+        self._alive = False
+        self.destroy()
+
+    def _probe_minitoo_safe(self):
+        if self.minitoo_controller is not None and hasattr(self.minitoo_controller, "probe_for_setup"):
+            return self.minitoo_controller.probe_for_setup()
+        return detect_minitoo_connection_state(self.config.minitoo_port)
 
     def _clear_container(self):
         for w in self.container.winfo_children():
@@ -103,27 +124,19 @@ class FirstRunDialog(tk.Toplevel):
 
         tk.Label(
             h_frame,
-            text="AI DESK DASHBOARD",
-            font=("Consolas", 15, "bold"),
-            fg=C_CYAN,
+            text="AI Desk Dashboard",
+            font=(UI_FONT_SANS, 14, "bold"),
+            fg=C_TEXT_WHITE,
             bg=C_BG,
         ).pack(anchor="w")
 
         tk.Label(
             h_frame,
-            text="FIRST-RUN DEVICE ONBOARDING",
-            font=("Consolas", 9, "bold"),
-            fg=C_TEXT_WHITE,
-            bg=C_BG,
-        ).pack(anchor="w", pady=(2, 0))
-
-        tk.Label(
-            h_frame,
-            text="Choose your display hardware to begin:",
-            font=("Consolas", 9),
+            text="Choose how you want to run your dashboard",
+            font=(UI_FONT_SANS, 9),
             fg=C_TEXT_MUTED,
             bg=C_BG,
-        ).pack(anchor="w", pady=(4, 0))
+        ).pack(anchor="w", pady=(3, 0))
 
         content = tk.Frame(self.container, bg=C_BG)
         content.pack(fill="both", expand=True, padx=24, pady=8)
@@ -191,15 +204,15 @@ class FirstRunDialog(tk.Toplevel):
         top_row.pack(fill="x")
         top_row.bind("<Button-1>", lambda e: action())
 
-        lbl_t = tk.Label(top_row, text=f"[ {title} ]", font=("Consolas", 11, "bold"), fg=color, bg=C_PANEL_BG)
+        lbl_t = tk.Label(top_row, text=title, font=(UI_FONT_SANS, 11, "bold"), fg=C_TEXT_WHITE, bg=C_PANEL_BG)
         lbl_t.pack(side="left")
         lbl_t.bind("<Button-1>", lambda e: action())
 
-        lbl_sub = tk.Label(inner, text=subtitle, font=("Consolas", 9, "bold"), fg=C_TEXT_WHITE, bg=C_PANEL_BG, anchor="w")
+        lbl_sub = tk.Label(inner, text=subtitle, font=(UI_FONT_SANS, 9), fg=C_ACCENT_SOFT, bg=C_PANEL_BG, anchor="w")
         lbl_sub.pack(fill="x", pady=(2, 0))
         lbl_sub.bind("<Button-1>", lambda e: action())
 
-        lbl_det = tk.Label(inner, text=detail, font=("Consolas", 8), fg=C_TEXT_DIM, bg=C_PANEL_BG, anchor="w")
+        lbl_det = tk.Label(inner, text=detail, font=(UI_FONT_SANS, 8), fg=C_TEXT_DIM, bg=C_PANEL_BG, anchor="w")
         lbl_det.pack(fill="x", pady=(2, 0))
         lbl_det.bind("<Button-1>", lambda e: action())
 
@@ -226,16 +239,32 @@ class FirstRunDialog(tk.Toplevel):
         btn_box.pack(fill="x", padx=24, pady=(10, 20))
 
         def run_probe():
-            conn_state, port = detect_minitoo_connection_state(self.config.minitoo_port)
+            lbl_probing.config(text="Scanning serial ports...", fg=C_AMBER)
+            info_box.config(text="Checking Windows Bluetooth radio and outgoing MiniToo SPP ports...")
+            for w in btn_box.winfo_children():
+                w.destroy()
 
+            def worker():
+                conn_state, port = self._probe_minitoo_safe()
+                if self._alive:
+                    try:
+                        self.after(0, lambda: render_result(conn_state, port))
+                    except tk.TclError:
+                        pass
+
+            threading.Thread(target=worker, daemon=True, name="FirstRunMiniTooProbe").start()
+
+        def render_result(conn_state, port):
+            if not self._alive or not btn_box.winfo_exists():
+                return
             for w in btn_box.winfo_children():
                 w.destroy()
 
             if conn_state == "FOUND" and port:
-                lbl_probing.config(text=f"● MINITOO FOUND ON {port}", fg=C_GREEN)
+                lbl_probing.config(text=f"● MiniToo verified on {port}", fg=C_GREEN)
                 info_box.config(
-                    text=f"Successfully detected Divoom MiniToo SPP serial endpoint ({port}).\n"
-                         f"The device is paired in Windows and ready for real-time dashboard streaming."
+                    text=f"Detected Divoom MiniToo SPP endpoint ({port}).\n"
+                         f"Paired in Windows and ready for live dashboard streaming."
                 )
                 self.config.target_device = "minitoo"
                 self.config.minitoo_port = port
@@ -243,13 +272,14 @@ class FirstRunDialog(tk.Toplevel):
 
                 btn_conn = tk.Button(
                     btn_box,
-                    text="[ CONNECT & OPEN DASHBOARD ]",
-                    font=("Consolas", 10, "bold"),
-                    bg="#0E2D20",
-                    fg=C_GREEN,
-                    activebackground="#174A34",
-                    bd=1,
-                    relief="solid",
+                    text="Connect & Open Dashboard",
+                    font=(UI_FONT_SANS, 10, "bold"),
+                    bg=C_ACCENT_BTN,
+                    fg="#FFFFFF",
+                    activebackground=PALETTE["accent_btn_hover"],
+                    activeforeground="#FFFFFF",
+                    bd=0,
+                    relief="flat",
                     cursor="hand2",
                     padx=14,
                     pady=8,
@@ -259,10 +289,10 @@ class FirstRunDialog(tk.Toplevel):
 
                 btn_rescan = tk.Button(
                     btn_box,
-                    text="[ RESCAN ]",
-                    font=("Consolas", 9),
-                    bg="#111622",
-                    fg=C_CYAN,
+                    text="Rescan",
+                    font=(UI_FONT_SANS, 9),
+                    bg=PALETTE["bg_btn"],
+                    fg=C_TEXT_WHITE,
                     bd=1,
                     relief="solid",
                     cursor="hand2",
@@ -271,26 +301,25 @@ class FirstRunDialog(tk.Toplevel):
                 btn_rescan.pack(fill="x", pady=2)
 
             else:
-                lbl_probing.config(text="○ PAIRING REQUIRED IN WINDOWS", fg=C_CORAL)
+                lbl_probing.config(text="○ Bluetooth Classic pairing required", fg=C_AMBER)
                 info_box.config(
-                    text="Pair MiniToo in Windows Bluetooth first.\n\n"
-                         "Windows requires Classic Bluetooth devices to be paired in Windows Settings "
-                         "before standard Serial Port Profile (SPP) COM ports become active.\n\n"
+                    text="Pair MiniToo as Bluetooth Classic in Windows first.\n\n"
                          "1. Open Windows Bluetooth Settings.\n"
-                         "2. Select 'Add device' -> 'Bluetooth'.\n"
-                         "3. Choose MiniToo and complete pairing.\n"
-                         "4. Click [ RESCAN ] below."
+                         "2. Click Add device → Bluetooth.\n"
+                         "3. Pair 'Divoom MiniToo-Audio' (not just MiniToo-App).\n"
+                         "4. Click Rescan below."
                 )
 
                 btn_win = tk.Button(
                     btn_box,
-                    text="[ OPEN WINDOWS BLUETOOTH SETTINGS ]",
-                    font=("Consolas", 10, "bold"),
-                    bg="#221A0F",
-                    fg=C_AMBER,
-                    activebackground="#3D2E1A",
-                    bd=1,
-                    relief="solid",
+                    text="Open Windows Bluetooth Settings",
+                    font=(UI_FONT_SANS, 10, "bold"),
+                    bg=C_ACCENT_BTN,
+                    fg="#FFFFFF",
+                    activebackground=PALETTE["accent_btn_hover"],
+                    activeforeground="#FFFFFF",
+                    bd=0,
+                    relief="flat",
                     cursor="hand2",
                     padx=14,
                     pady=8,
@@ -300,10 +329,10 @@ class FirstRunDialog(tk.Toplevel):
 
                 btn_rescan = tk.Button(
                     btn_box,
-                    text="[ RESCAN ]",
-                    font=("Consolas", 9, "bold"),
-                    bg="#102538",
-                    fg=C_CYAN,
+                    text="Rescan",
+                    font=(UI_FONT_SANS, 9, "bold"),
+                    bg=PALETTE["bg_btn"],
+                    fg=C_ACCENT_SOFT,
                     bd=1,
                     relief="solid",
                     cursor="hand2",
@@ -313,9 +342,9 @@ class FirstRunDialog(tk.Toplevel):
 
                 btn_desktop = tk.Button(
                     btn_box,
-                    text="[ CONTINUE IN DESKTOP-ONLY MODE ]",
-                    font=("Consolas", 9),
-                    bg="#111622",
+                    text="Continue in Desktop-Only Mode",
+                    font=(UI_FONT_SANS, 9),
+                    bg=C_PANEL_BG,
                     fg=C_TEXT_MUTED,
                     bd=1,
                     relief="solid",
@@ -327,7 +356,7 @@ class FirstRunDialog(tk.Toplevel):
             btn_back = tk.Button(
                 btn_box,
                 text="← Back to Display Options",
-                font=("Consolas", 9),
+                font=(UI_FONT_SANS, 9),
                 bg=C_BG,
                 fg=C_TEXT_DIM,
                 bd=0,
@@ -450,39 +479,52 @@ class FirstRunDialog(tk.Toplevel):
         btn_box.pack(fill="x", padx=24, pady=(10, 20))
 
         def run_auto():
-            conn_state, port = detect_minitoo_connection_state(self.config.minitoo_port)
+            def worker():
+                conn_state, port = self._probe_minitoo_safe()
+                if self._alive:
+                    try:
+                        self.after(0, lambda: render_auto(conn_state, port))
+                    except tk.TclError:
+                        pass
+
+            threading.Thread(target=worker, daemon=True, name="FirstRunAutoProbe").start()
+
+        def render_auto(conn_state, port):
+            if not self._alive or not btn_box.winfo_exists():
+                return
             minitoo_found = (conn_state == "FOUND" and port)
 
             for w in btn_box.winfo_children():
                 w.destroy()
 
             if minitoo_found:
-                lbl_res.config(text=f"● FOUND MINITOO ({port})", fg=C_GREEN)
+                lbl_res.config(text=f"● Found MiniToo ({port})", fg=C_GREEN)
                 info_box.config(
                     text=f"Found paired Divoom MiniToo on {port}.\n"
-                         f"Dashboard will connect to MiniToo and stream real-time telemetry."
+                         f"Dashboard will connect to MiniToo and stream live telemetry."
                 )
                 self.config.target_device = "minitoo"
                 self.config.minitoo_port = port
                 self.config.last_successful_device = "minitoo"
             else:
-                lbl_res.config(text="○ NO PHYSICAL DISPLAY PAIRED", fg=C_AMBER)
+                lbl_res.config(text="○ No physical display detected", fg=C_AMBER)
                 info_box.config(
                     text="No MiniToo or Ditoo display is currently paired to Windows.\n\n"
-                         "AI Desk Dashboard has safely configured DESKTOP-ONLY mode.\n"
-                         "You can connect hardware anytime from the navigation header."
+                         "AI Desk Dashboard will start in Desktop-Only mode.\n"
+                         "You can connect hardware anytime from the top bar."
                 )
                 self.config.target_device = "desktop"
 
             tk.Button(
                 btn_box,
-                text="[ OPEN DASHBOARD ]",
-                font=("Consolas", 10, "bold"),
-                bg="#102538",
-                fg=C_CYAN,
-                activebackground="#173550",
-                bd=1,
-                relief="solid",
+                text="Open Dashboard",
+                font=(UI_FONT_SANS, 10, "bold"),
+                bg=C_ACCENT_BTN,
+                fg="#FFFFFF",
+                activebackground=PALETTE["accent_btn_hover"],
+                activeforeground="#FFFFFF",
+                bd=0,
+                relief="flat",
                 cursor="hand2",
                 padx=14,
                 pady=8,
@@ -492,10 +534,10 @@ class FirstRunDialog(tk.Toplevel):
             if not minitoo_found:
                 tk.Button(
                     btn_box,
-                    text="[ OPEN WINDOWS BLUETOOTH SETTINGS ]",
-                    font=("Consolas", 9),
-                    bg="#111622",
-                    fg=C_AMBER,
+                    text="Open Windows Bluetooth Settings",
+                    font=(UI_FONT_SANS, 9),
+                    bg=PALETTE["bg_btn"],
+                    fg=C_TEXT_WHITE,
                     bd=1,
                     relief="solid",
                     cursor="hand2",
@@ -505,7 +547,7 @@ class FirstRunDialog(tk.Toplevel):
             tk.Button(
                 btn_box,
                 text="← Back to Display Options",
-                font=("Consolas", 9),
+                font=(UI_FONT_SANS, 9),
                 bg=C_BG,
                 fg=C_TEXT_DIM,
                 bd=0,
@@ -590,16 +632,16 @@ class DevicePanelDialog(tk.Toplevel):
 
         tk.Label(
             h_frame,
-            text="DEVICE STATUS & HARDWARE",
-            font=("Consolas", 12, "bold"),
-            fg=C_CYAN,
+            text="Device Status & Hardware",
+            font=(UI_FONT_SANS, 12, "bold"),
+            fg=C_TEXT_WHITE,
             bg=C_BG,
         ).pack(anchor="w")
 
         tk.Label(
             h_frame,
-            text="Real-Time Link, Diagnostics & One-Click Recovery",
-            font=("Consolas", 8),
+            text="Real-time link diagnostics and one-click Bluetooth recovery",
+            font=(UI_FONT_SANS, 8),
             fg=C_TEXT_DIM,
             bg=C_BG,
         ).pack(anchor="w", pady=(2, 0))
@@ -648,8 +690,8 @@ class DevicePanelDialog(tk.Toplevel):
 
         self.lbl_recovery_title = tk.Label(
             self.recovery_frame,
-            text="Click [ FIX CONNECTION ] to automatically check Bluetooth, rediscover MiniToo, and restore display.",
-            font=("Consolas", 8, "bold"),
+            text="Click Fix connection to check Bluetooth, rediscover MiniToo, and restore display.",
+            font=(UI_FONT_SANS, 9, "bold"),
             fg=C_TEXT_MUTED,
             bg=C_PANEL_BG,
             justify="left",
@@ -661,7 +703,7 @@ class DevicePanelDialog(tk.Toplevel):
         self.lbl_recovery_detail = tk.Label(
             self.recovery_frame,
             text="",
-            font=("Consolas", 8),
+            font=(UI_FONT_SANS, 8),
             fg=C_TEXT_WHITE,
             bg=C_PANEL_BG,
             justify="left",
@@ -678,14 +720,14 @@ class DevicePanelDialog(tk.Toplevel):
         if target in ("minitoo", "auto", "dual") and self.minitoo is not None:
             self.btn_fix = tk.Button(
                 btn_box,
-                text="[ ⚡ FIX CONNECTION ]",
-                font=("Consolas", 10, "bold"),
-                bg="#0E2D20",
-                fg=C_GREEN,
-                activebackground="#174A34",
-                activeforeground=C_GREEN,
-                bd=1,
-                relief="solid",
+                text="Fix connection",
+                font=(UI_FONT_SANS, 10, "bold"),
+                bg=C_ACCENT_BTN,
+                fg="#FFFFFF",
+                activebackground=PALETTE["accent_btn_hover"],
+                activeforeground="#FFFFFF",
+                bd=0,
+                relief="flat",
                 cursor="hand2",
                 padx=12,
                 pady=8,
@@ -700,10 +742,10 @@ class DevicePanelDialog(tk.Toplevel):
 
         tk.Button(
             row1,
-            text="[ ⟳ RECONNECT ]",
-            font=("Consolas", 9, "bold"),
-            bg="#102538",
-            fg=C_CYAN,
+            text="Reconnect",
+            font=(UI_FONT_SANS, 9, "bold"),
+            bg=PALETTE["bg_btn"],
+            fg=C_TEXT_WHITE,
             bd=1,
             relief="solid",
             cursor="hand2",
@@ -714,10 +756,10 @@ class DevicePanelDialog(tk.Toplevel):
 
         tk.Button(
             row1,
-            text="[ ✕ FORGET DEVICE ]",
-            font=("Consolas", 9),
-            bg="#2A1717",
-            fg=C_RED,
+            text="Desktop only",
+            font=(UI_FONT_SANS, 9),
+            bg=PALETTE["bg_btn"],
+            fg=C_TEXT_MUTED,
             bd=1,
             relief="solid",
             cursor="hand2",
@@ -731,10 +773,10 @@ class DevicePanelDialog(tk.Toplevel):
 
         tk.Button(
             row2,
-            text="[ 📊 DIAGNOSTICS ]",
-            font=("Consolas", 9),
-            bg="#111622",
-            fg=C_PURPLE,
+            text="Diagnostics",
+            font=(UI_FONT_SANS, 9),
+            bg=PALETTE["bg_btn"],
+            fg=C_ACCENT_SOFT,
             bd=1,
             relief="solid",
             cursor="hand2",
@@ -745,10 +787,10 @@ class DevicePanelDialog(tk.Toplevel):
 
         tk.Button(
             row2,
-            text="[ ⚙ BT SETTINGS ]",
-            font=("Consolas", 9),
-            bg="#111622",
-            fg=C_AMBER,
+            text="Bluetooth settings",
+            font=(UI_FONT_SANS, 9),
+            bg=PALETTE["bg_btn"],
+            fg=C_TEXT_WHITE,
             bd=1,
             relief="solid",
             cursor="hand2",
@@ -759,9 +801,9 @@ class DevicePanelDialog(tk.Toplevel):
 
         tk.Button(
             btn_box,
-            text="[ CLOSE ]",
-            font=("Consolas", 9),
-            bg="#0E131E",
+            text="Close",
+            font=(UI_FONT_SANS, 9),
+            bg=C_BG,
             fg=C_TEXT_DIM,
             bd=1,
             relief="solid",
@@ -852,7 +894,7 @@ class DevicePanelDialog(tk.Toplevel):
             return
         self._fixing = True
         if self.btn_fix is not None:
-            self.btn_fix.config(state="disabled", text="[ ⟳ FIXING CONNECTION... ]", fg=C_AMBER, bg="#221A0F")
+            self.btn_fix.config(state="disabled", text="Fixing connection...", fg="#FFFFFF", bg=PALETTE["amber_border"])
         self.recovery_frame.config(highlightbackground=C_CYAN)
         self.lbl_recovery_title.config(text="Starting automated recovery...", fg=C_CYAN)
         self.lbl_recovery_detail.config(text="", fg=C_TEXT_WHITE)
@@ -895,7 +937,7 @@ class DevicePanelDialog(tk.Toplevel):
             return
         self._fixing = False
         if self.btn_fix is not None:
-            self.btn_fix.config(state="normal", text="[ ⚡ FIX CONNECTION ]", fg=C_GREEN, bg="#0E2D20")
+            self.btn_fix.config(state="normal", text="Fix connection", fg="#FFFFFF", bg=C_ACCENT_BTN)
 
         if result.get("ok"):
             self.recovery_frame.config(highlightbackground=C_GREEN)
@@ -1194,12 +1236,12 @@ class SettingsDialog(tk.Toplevel):
         self.var_poll_rate = tk.StringVar(value=getattr(self.config, "minitoo_poll_rate", "AUTO"))
 
         # Integrations Tab Variables
-        self.var_dgx = tk.StringVar(value=self.config.dgx_host or "dgx")
+        self.var_dgx = tk.StringVar(value=self.config.dgx_host or "")
         self.var_repo = tk.StringVar(value=self.config.coding_repo_path or ".")
         self.var_target_device = tk.StringVar(
             value="Ditoo 16x16 (BLE)" if getattr(self.config, "target_device", "minitoo") == "ditoo" else "MiniToo (160x128)"
         )
-        self.var_ditoo_mac = tk.StringVar(value=getattr(self.config, "ditoo_mac", "00:00:00:00:00:00"))
+        self.var_ditoo_mac = tk.StringVar(value=getattr(self.config, "ditoo_mac", ""))
         self.var_ditoo_tickers = tk.StringVar(value=",".join(getattr(self.config, "ditoo_stock_tickers", ["NVDA", "TSLA", "AAPL", "MSFT", "META"])))
 
         # Active tab & frames container
@@ -2199,9 +2241,12 @@ class SettingsDialog(tk.Toplevel):
         m_row.pack(fill="x", pady=2)
 
         def _force_ch5():
-            if self.minitoo and hasattr(self.minitoo, "_adapter") and self.minitoo._adapter:
-                self.minitoo._adapter.set_channel(5)
-                self.lbl_adv_msg.config(text="Channel 5 re-entered successfully", fg=C_GREEN)
+            if self.minitoo and hasattr(self.minitoo, "force_channel_5"):
+                ok = self.minitoo.force_channel_5()
+                if ok:
+                    self.lbl_adv_msg.config(text="Channel 5 re-entered successfully", fg=C_GREEN)
+                else:
+                    self.lbl_adv_msg.config(text="Device not connected", fg=C_AMBER)
             else:
                 self.lbl_adv_msg.config(text="Device not connected", fg=C_AMBER)
 
@@ -2280,7 +2325,7 @@ class SettingsDialog(tk.Toplevel):
         self.config.minitoo_poll_rate = self.var_poll_rate.get().strip() or "AUTO"
 
         # Integrations
-        self.config.dgx_host = self.var_dgx.get().strip() or "dgx"
+        self.config.dgx_host = self.var_dgx.get().strip()
         self.config.coding_repo_path = self.var_repo.get().strip() or "."
         raw_tickers = self.var_ditoo_tickers.get()
         self.config.ditoo_stock_tickers = [t.strip().upper() for t in raw_tickers.split(",") if t.strip()]

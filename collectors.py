@@ -201,8 +201,8 @@ class DgxSparkCollector:
 
     _ssh_lock = threading.Lock()
 
-    def __init__(self, host: str = "dgx", cache_file: str = ".dgx_cache.json"):
-        self.host = host
+    def __init__(self, host: str = "", cache_file: str = ".dgx_cache.json"):
+        self.host = (host or "").strip()
         self.cache_file = cache_file
 
     def _read_cache(self) -> Optional[Dict[str, Any]]:
@@ -235,6 +235,21 @@ class DgxSparkCollector:
         return f"{days}D AGO"
 
     def collect(self) -> PageData:
+        if not self.host:
+            return PageData(
+                page_id="dgx_spark",
+                title="REMOTE GPU",
+                badge="NOT CONFIGURED",
+                badge_color="gray",
+                is_offline=True,
+                offline_msg="NOT CONFIGURED",
+                offline_sub="Optional SSH host",
+                footer_left="REMOTE GPU",
+                footer_right="UNCONFIGURED",
+                source_info="Unconfigured (set SSH host in Settings)",
+                metrics_provenance={"status": "UNCONFIGURED (UNAVAILABLE)"},
+            )
+
         # Lightweight remote probe script
         remote_script = (
             "python3 -c \""
@@ -499,13 +514,13 @@ class CodingStatusCollector:
         except Exception:
             pass
 
-        return "GPT-5.6"
+        return "N/A"
 
     def collect(self) -> PageData:
         git_info = self._get_git_info()
         model_name = self._detect_active_ai_model()
 
-        repo_name = git_info["repo"] or "hedgefly"
+        repo_name = git_info["repo"] or "Workspace"
         branch_name = git_info["branch"] or "main"
         state_label = git_info["state"]
         badge_text = "CLEAN" if git_info["is_clean"] else "DIRTY"
@@ -1205,8 +1220,8 @@ class AiActivityCollector:
 class ServicesCollector:
     """Collects lightweight health check statuses for workstation machines and services."""
 
-    def __init__(self, dgx_host: str = "dgx", cache_file: str = ".services_cache.json"):
-        self.dgx_host = dgx_host or "dgx"
+    def __init__(self, dgx_host: str = "", cache_file: str = ".services_cache.json"):
+        self.dgx_host = (dgx_host or "").strip()
         self.cache_file = cache_file
 
     def _read_cache(self) -> Optional[Dict[str, Any]]:
@@ -1239,34 +1254,37 @@ class ServicesCollector:
     def collect(self) -> PageData:
         now = time.time()
         cache = self._read_cache()
+        cache_host = cache.get("host", "") if cache else ""
         # 15s cache TTL guarantees zero delay to dashboard rotation
-        if cache and (now - cache.get("timestamp", 0) < 15.0):
+        if cache and cache_host == self.dgx_host and (now - cache.get("timestamp", 0) < 15.0):
             items = cache.get("items", [])
         else:
-            # 1. DGX (SSH on configured dgx_host:22)
-            dgx_up = self._probe_tcp(self.dgx_host, 22, timeout=0.3)
-            # 2. Ollama (configured dgx_host:11434 or 127.0.0.1:11434)
-            ollama_up = self._probe_tcp(self.dgx_host, 11434, timeout=0.3) or self._probe_tcp("127.0.0.1", 11434, timeout=0.1)
-            # 3. ComfyUI (Docker service on DGX host)
-            comfy_up = dgx_up
-            # 4. Forge3D (DGX forge3d service port 18788)
-            forge_up = dgx_up and self._probe_tcp(self.dgx_host, 18788, timeout=0.3)
-            # 5. Hermes (Local or DGX hermes service)
-            hermes_up = self._probe_tcp("127.0.0.1", 8000, timeout=0.1) or self._probe_tcp(self.dgx_host, 8000, timeout=0.2)
+            ollama_local = self._probe_tcp("127.0.0.1", 11434, timeout=0.1)
+            local_api = self._probe_tcp("127.0.0.1", 8000, timeout=0.1)
+            local_dev = self._probe_tcp("127.0.0.1", 3000, timeout=0.1)
 
-            items = [
-                {"name": "DGX", "online": dgx_up},
-                {"name": "OLLAMA", "online": ollama_up},
-                {"name": "COMFY", "online": comfy_up},
-                {"name": "FORGE3D", "online": forge_up},
-                {"name": "HERMES", "online": hermes_up},
-            ]
-            self._write_cache({"items": items, "timestamp": now})
+            if self.dgx_host:
+                remote_ssh = self._probe_tcp(self.dgx_host, 22, timeout=0.3)
+                ollama_up = self._probe_tcp(self.dgx_host, 11434, timeout=0.3) or ollama_local
+                remote_api = local_api or self._probe_tcp(self.dgx_host, 8000, timeout=0.2)
+                items = [
+                    {"name": f"SSH ({self.dgx_host})", "online": remote_ssh},
+                    {"name": "Ollama (:11434)", "online": ollama_up},
+                    {"name": "Local API (:8000)", "online": remote_api},
+                    {"name": "Local Dev (:3000)", "online": local_dev},
+                ]
+            else:
+                items = [
+                    {"name": "Ollama (:11434)", "online": ollama_local},
+                    {"name": "Local API (:8000)", "online": local_api},
+                    {"name": "Local Dev (:3000)", "online": local_dev},
+                ]
+            self._write_cache({"items": items, "host": self.dgx_host, "timestamp": now})
 
         up_count = sum(1 for it in items if it["online"])
         tot = len(items)
         badge_text = f"{up_count}/{tot} UP"
-        badge_color = "green" if up_count >= 3 else ("amber" if up_count > 0 else "red")
+        badge_color = "green" if up_count >= 2 else ("amber" if up_count > 0 else "gray")
 
         return PageData(
             page_id="services",
@@ -1274,7 +1292,7 @@ class ServicesCollector:
             badge=badge_text,
             badge_color=badge_color,
             items_list=items,
-            footer_left="TAILSCALE",
+            footer_left="LOCAL" if not self.dgx_host else self.dgx_host.upper()[:10],
             footer_right="HEALTH",
-            source_info="TCP socket probes (dgx, ollama, comfy, forge3d, hermes)",
+            source_info="Local TCP probes" if not self.dgx_host else f"TCP probes (local + {self.dgx_host})",
         )

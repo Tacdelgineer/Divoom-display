@@ -22,6 +22,6 @@ AI Desk Dashboard is a 100% local Windows desktop companion and hardware display
 
 ## Verification
 
-- 116/116 automated unit & integration tests passing.
+- 118/118 automated unit & integration tests passing.
 - Verified live on physical Divoom MiniToo over Bluetooth Classic SPP (`COM5`) including native 160×128 `AI CAPACITY` and `DGX COMPUTE` screens and Windows Explorer / Taskbar shortcut launches.
 - MIT Licensed · Zero cloud telemetry · Zero credential storage.

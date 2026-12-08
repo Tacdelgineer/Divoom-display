@@ -173,6 +173,9 @@ class ClaudeProvider(BaseProvider):
 
 class CodexProvider(BaseProvider):
     name = "CODEX"
+    _usage_cache: Dict[str, Dict[str, Any]] = {}
+    _cache_lock = threading.Lock()
+    MIN_FETCH_INTERVAL_SEC = 180.0  # 3-minute cache; countdowns tick locally between polls
 
     def __init__(self, codex_home: Optional[str] = None):
         self.codex_home = codex_home
@@ -229,50 +232,88 @@ class CodexProvider(BaseProvider):
             "model": "unavailable",
         }
 
-        # Query authenticated backend API if token is present
+        # Query authenticated backend API if token is present (cached 3 min; countdowns tick locally)
         fetch_start = time.time()
         fetch_success = False
+        cache_key = os.path.normcase(os.path.abspath(base_dir))
         if access_token:
-            headers = {
-                "Authorization": f"Bearer {access_token}",
-                "User-Agent": "codex/0.145.0",
-                "Accept": "application/json",
-            }
-            if account_id:
-                headers["ChatGPT-Account-ID"] = account_id
+            cached = None
+            with self._cache_lock:
+                c_entry = self._usage_cache.get(cache_key)
+                if c_entry and (fetch_start - c_entry["fetched_ts"] < self.MIN_FETCH_INTERVAL_SEC):
+                    cached = c_entry
 
-            url = "https://chatgpt.com/backend-api/codex/usage"
-            try:
-                req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req, timeout=5) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    plan_type = (data.get("plan_type") or "PLUS").upper()
-                    rate_limit = data.get("rate_limit", {})
+            if cached is not None:
+                plan_type = cached["plan_type"]
+                primary_pct = cached["primary_pct"]
+                secondary_pct = cached["secondary_pct"]
+                if primary_pct is not None:
+                    classification["primary_pct"] = "authoritative"
+                if secondary_pct is not None:
+                    classification["secondary_pct"] = "authoritative"
+                if cached["primary_reset_at"] is not None:
+                    primary_reset_sec = max(0.0, cached["primary_reset_at"] - fetch_start)
+                    primary_reset = self._format_seconds(int(primary_reset_sec))
+                    classification["primary_reset"] = "authoritative"
+                if cached["secondary_reset_at"] is not None:
+                    secondary_reset_sec = max(0.0, cached["secondary_reset_at"] - fetch_start)
+                    secondary_reset = self._format_seconds(int(secondary_reset_sec))
+                    classification["secondary_reset"] = "authoritative"
+                fetch_success = True
+            else:
+                headers = {
+                    "Authorization": f"Bearer {access_token}",
+                    "User-Agent": "codex/0.145.0",
+                    "Accept": "application/json",
+                }
+                if account_id:
+                    headers["ChatGPT-Account-ID"] = account_id
 
-                    pw = rate_limit.get("primary_window")
-                    if pw:
-                        # Raw field is "used_percent" -> semantic is explicitly USED
-                        primary_pct = pw.get("used_percent")
-                        classification["primary_pct"] = "authoritative"
-                        sec_left = pw.get("reset_after_seconds")
-                        if sec_left is not None:
-                            primary_reset_sec = float(max(0, sec_left))
-                            primary_reset = self._format_seconds(sec_left)
-                            classification["primary_reset"] = "authoritative"
+                url = "https://chatgpt.com/backend-api/codex/usage"
+                try:
+                    req = urllib.request.Request(url, headers=headers)
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                        now_ts = time.time()
+                        plan_type = (data.get("plan_type") or "PLUS").upper()
+                        rate_limit = data.get("rate_limit", {})
 
-                    sw = rate_limit.get("secondary_window")
-                    if sw:
-                        # Raw field is "used_percent" -> semantic is explicitly USED
-                        secondary_pct = sw.get("used_percent")
-                        classification["secondary_pct"] = "authoritative"
-                        sec_left = sw.get("reset_after_seconds")
-                        if sec_left is not None:
-                            secondary_reset_sec = float(max(0, sec_left))
-                            secondary_reset = self._format_seconds(sec_left)
-                            classification["secondary_reset"] = "authoritative"
-                    fetch_success = True
-            except Exception:
-                pass
+                        p_reset_at = None
+                        pw = rate_limit.get("primary_window")
+                        if pw:
+                            primary_pct = pw.get("used_percent")
+                            classification["primary_pct"] = "authoritative"
+                            sec_left = pw.get("reset_after_seconds")
+                            if sec_left is not None:
+                                primary_reset_sec = float(max(0, sec_left))
+                                p_reset_at = now_ts + primary_reset_sec
+                                primary_reset = self._format_seconds(int(primary_reset_sec))
+                                classification["primary_reset"] = "authoritative"
+
+                        s_reset_at = None
+                        sw = rate_limit.get("secondary_window")
+                        if sw:
+                            secondary_pct = sw.get("used_percent")
+                            classification["secondary_pct"] = "authoritative"
+                            sec_left = sw.get("reset_after_seconds")
+                            if sec_left is not None:
+                                secondary_reset_sec = float(max(0, sec_left))
+                                s_reset_at = now_ts + secondary_reset_sec
+                                secondary_reset = self._format_seconds(int(secondary_reset_sec))
+                                classification["secondary_reset"] = "authoritative"
+
+                        fetch_success = True
+                        with self._cache_lock:
+                            self._usage_cache[cache_key] = {
+                                "fetched_ts": now_ts,
+                                "plan_type": plan_type,
+                                "primary_pct": primary_pct,
+                                "secondary_pct": secondary_pct,
+                                "primary_reset_at": p_reset_at,
+                                "secondary_reset_at": s_reset_at,
+                            }
+                except Exception:
+                    pass
 
         # Detect active model from state_5.sqlite
         active_model = "CODEX"

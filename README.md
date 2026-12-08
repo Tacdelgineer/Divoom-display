@@ -122,6 +122,7 @@ Every card reports its data state truthfully (**Live**, **Stale**, **Unavailable
 - **No Secret Storage:** `%APPDATA%\AiDeskDashboard\config.json` stores only UI and device preferences — never API keys, tokens, or passwords.
 - **Masked Account Identities:** Account identifiers are masked in diagnostics (`de***@example.com`).
 - **Safe Subprocess Handling:** All child processes (`nvidia-smi`, `git`, `ssh`, `agy`) run with `shell=False` and `CREATE_NO_WINDOW`.
+- **Endpoint Transparency:** Claude quota (`api.anthropic.com/api/oauth/usage`, `platform.claude.com/v1/oauth/token`) and Codex quota (`chatgpt.com/backend-api/codex/usage`) rely on first-party undocumented OAuth/backend endpoints using your existing native CLI sessions. Both collectors cache responses locally (3–5 min) so countdowns tick locally without excessive polling, guard token refreshes against overwriting newer CLI credentials, and fall back cleanly to `UNAVAILABLE / N/A` if a provider changes its interface.
 
 ---
 

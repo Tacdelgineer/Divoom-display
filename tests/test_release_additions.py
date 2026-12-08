@@ -227,3 +227,55 @@ def test_dgx_queue_parse_and_render_160x128():
     )
     img = render_dashboard_page(page)
     assert img.size == (160, 128)
+
+
+def test_claude_refresh_does_not_overwrite_newer_cli_credentials(tmp_path):
+    """If Claude Code CLI already refreshed .credentials.json, collector adopts it without HTTP or disk write."""
+    cred_path = tmp_path / ".credentials.json"
+    future_ms = int((datetime.datetime.now(datetime.timezone.utc).timestamp() + 7200) * 1000)
+    cred_path.write_text(json.dumps({
+        "claudeAiOauth": {
+            "accessToken": "sk-ant-oat01-newer-from-cli",
+            "refreshToken": "sk-ant-ort01-newer-refresh",
+            "expiresAt": future_ms,
+            "subscriptionType": "pro",
+        }
+    }), encoding="utf-8")
+
+    stale_in_mem = {"accessToken": "old-tok", "refreshToken": "old-ref", "expiresAt": 1000}
+    with patch("urllib.request.urlopen", side_effect=AssertionError("Must not call HTTP when disk already has fresh token!")):
+        tok = claude_usage._refresh_claude_oauth_token(str(cred_path), {"claudeAiOauth": stale_in_mem}, stale_in_mem)
+    assert tok == "sk-ant-oat01-newer-from-cli"
+    on_disk = json.loads(cred_path.read_text(encoding="utf-8"))["claudeAiOauth"]
+    assert on_disk["accessToken"] == "sk-ant-oat01-newer-from-cli"
+
+
+def test_local_countdown_ticks_without_repolling(tmp_path, monkeypatch):
+    """Cached Claude usage recomputes remaining reset seconds locally without re-hitting API."""
+    monkeypatch.delenv("AI_DESK_OFFLINE_TESTS", raising=False)
+    prof_dir = tmp_path / ".claude-tick"
+    prof_dir.mkdir()
+    future_ms = int((datetime.datetime.now(datetime.timezone.utc).timestamp() + 3600) * 1000)
+    (prof_dir / ".credentials.json").write_text(json.dumps({
+        "claudeAiOauth": {
+            "accessToken": "sk-ant-oat01-tick",
+            "refreshToken": "",
+            "expiresAt": future_ms,
+            "subscriptionType": "pro",
+        }
+    }), encoding="utf-8")
+
+    reset_dt = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=45)
+    fake_resp = {
+        "five_hour": {"utilization": 20.0, "resets_at": reset_dt.isoformat()},
+        "seven_day": {"utilization": 10.0, "resets_at": (reset_dt + datetime.timedelta(days=3)).isoformat()},
+    }
+    claude_usage._USAGE_CACHE.clear()
+    with patch.object(claude_usage, "_call_claude_usage_endpoint", return_value=(fake_resp, 200, None)) as mock_api:
+        r1 = claude_usage.fetch_claude_oauth_usage(str(prof_dir))
+        p1 = claude_usage._extract_windows_from_usage_dict(r1["data"], datetime.datetime.now(datetime.timezone.utc))
+        r2 = claude_usage.fetch_claude_oauth_usage(str(prof_dir))
+        p2 = claude_usage._extract_windows_from_usage_dict(r2["data"], datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=90))
+        assert mock_api.call_count == 1
+        assert p2["five_hour_reset_sec"] < p1["five_hour_reset_sec"]
+

@@ -55,6 +55,16 @@ _CACHE_LOCK = threading.Lock()
 _USAGE_CACHE: Dict[str, Dict[str, Any]] = {}          # key -> {fetched_at_ts, data, auth_status}
 _RATE_LIMIT_UNTIL: Dict[str, float] = {}              # key -> epoch seconds
 _REMOTE_CACHE: Dict[str, Dict[str, Any]] = {}         # host -> {fetched_at_ts, summary}
+_REFRESH_LOCKS: Dict[str, threading.Lock] = {}        # norm_path -> per-profile refresh lock
+
+
+def _get_refresh_lock(path_key: str) -> threading.Lock:
+    with _CACHE_LOCK:
+        lk = _REFRESH_LOCKS.get(path_key)
+        if lk is None:
+            lk = threading.Lock()
+            _REFRESH_LOCKS[path_key] = lk
+        return lk
 
 
 def mask_account_identifier(ident: str | None) -> str:
@@ -189,55 +199,99 @@ def _refresh_claude_oauth_token(
 ) -> Optional[str]:
     """
     Refresh an expired Claude OAuth access token using its refreshToken.
-    Only modifies the specific profile's credentials file; never touches other profiles.
+
+    Race-safety guarantees (preserves active Claude Code sessions):
+    1. Serialized per-profile via a dedicated lock.
+    2. Re-reads disk before refreshing: if Claude Code already wrote a fresher token,
+       adopts it immediately without calling the refresh endpoint or writing disk.
+    3. Optimistic mtime/token check before atomic write-back: if Claude Code modified
+       .credentials.json while the refresh HTTP request was in flight, aborts the write
+       so newer Claude Code credentials are NEVER overwritten.
     """
-    refresh_tok = (oauth.get("refreshToken") or "").strip()
-    if not refresh_tok:
-        return None
-
-    body: Dict[str, Any] = {
-        "grant_type": "refresh_token",
-        "refresh_token": refresh_tok,
-        "client_id": CLAUDE_OAUTH_CLIENT_ID,
-    }
-    scopes = oauth.get("scopes")
-    if isinstance(scopes, list) and scopes:
-        body["scope"] = " ".join(str(s) for s in scopes)
-
-    req = urllib.request.Request(
-        CLAUDE_REFRESH_URL,
-        data=json.dumps(body).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "anthropic-beta": CLAUDE_OAUTH_BETA_HEADER,
-            "User-Agent": "ai-desk-dashboard/1.1",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            refreshed = json.loads(resp.read().decode("utf-8"))
-        new_access = (refreshed.get("access_token") or "").strip()
-        if not new_access:
-            return None
-        expires_in = int(refreshed.get("expires_in") or 3600)
-        new_expires_ms = int((time.time() + expires_in) * 1000)
-
-        oauth["accessToken"] = new_access
-        oauth["expiresAt"] = new_expires_ms
-        if refreshed.get("refresh_token"):
-            oauth["refreshToken"] = refreshed["refresh_token"]
-        if refreshed.get("scope"):
-            oauth["scopes"] = str(refreshed["scope"]).split()
-        full_cred["claudeAiOauth"] = oauth
+    path_key = os.path.normcase(os.path.abspath(credentials_path))
+    with _get_refresh_lock(path_key):
+        # 1. Re-read disk in case Claude Code CLI already refreshed the token
+        orig_mtime_ns = None
+        orig_access = (oauth.get("accessToken") or "").strip()
+        orig_refresh = (oauth.get("refreshToken") or "").strip()
         try:
-            _atomic_write_json(credentials_path, full_cred)
+            st = os.stat(credentials_path)
+            orig_mtime_ns = st.st_mtime_ns
+            with open(credentials_path, "r", encoding="utf-8") as f:
+                disk_full = json.load(f)
+            disk_oauth = disk_full.get("claudeAiOauth") or {}
+            disk_access = (disk_oauth.get("accessToken") or "").strip()
+            disk_exp = disk_oauth.get("expiresAt") or 0
+            now_ms = int(time.time() * 1000)
+            if disk_access and isinstance(disk_exp, (int, float)) and disk_exp > now_ms + REFRESH_BUFFER_MS:
+                return disk_access
+            # Use latest disk snapshot as base
+            full_cred = disk_full
+            oauth = disk_oauth
+            orig_access = disk_access
+            orig_refresh = (disk_oauth.get("refreshToken") or "").strip()
         except Exception:
             pass
-        return new_access
-    except Exception:
-        return None
+
+        if not orig_refresh:
+            return None
+
+        body: Dict[str, Any] = {
+            "grant_type": "refresh_token",
+            "refresh_token": orig_refresh,
+            "client_id": CLAUDE_OAUTH_CLIENT_ID,
+        }
+        scopes = oauth.get("scopes")
+        if isinstance(scopes, list) and scopes:
+            body["scope"] = " ".join(str(s) for s in scopes)
+
+        req = urllib.request.Request(
+            CLAUDE_REFRESH_URL,
+            data=json.dumps(body).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "anthropic-beta": CLAUDE_OAUTH_BETA_HEADER,
+                "User-Agent": "ai-desk-dashboard/1.1",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                refreshed = json.loads(resp.read().decode("utf-8"))
+            new_access = (refreshed.get("access_token") or "").strip()
+            if not new_access:
+                return None
+            expires_in = int(refreshed.get("expires_in") or 3600)
+            new_expires_ms = int((time.time() + expires_in) * 1000)
+
+            # 2. Optimistic check: abort disk write if Claude Code updated the file concurrently
+            should_write = True
+            try:
+                cur_st = os.stat(credentials_path)
+                if orig_mtime_ns is not None and cur_st.st_mtime_ns != orig_mtime_ns:
+                    with open(credentials_path, "r", encoding="utf-8") as f:
+                        latest_oauth = (json.load(f).get("claudeAiOauth") or {})
+                    if (latest_oauth.get("accessToken") or "").strip() != orig_access:
+                        should_write = False
+            except Exception:
+                should_write = False
+
+            if should_write:
+                oauth["accessToken"] = new_access
+                oauth["expiresAt"] = new_expires_ms
+                if refreshed.get("refresh_token"):
+                    oauth["refreshToken"] = refreshed["refresh_token"]
+                if refreshed.get("scope"):
+                    oauth["scopes"] = str(refreshed["scope"]).split()
+                full_cred["claudeAiOauth"] = oauth
+                try:
+                    _atomic_write_json(credentials_path, full_cred)
+                except Exception:
+                    pass
+            return new_access
+        except Exception:
+            return None
 
 
 def _call_claude_usage_endpoint(access_token: str, timeout: float = 6.0) -> Tuple[Optional[Dict[str, Any]], int, Optional[float]]:
